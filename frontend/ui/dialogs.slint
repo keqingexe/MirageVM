@@ -1,6 +1,8 @@
-import { Theme } from "theme.slint";
-import { Format, NewVmErrors, NewVmForm } from "types.slint";
-import { Button, ButtonKind, Field, Icon, InputBox, ModalPanel, Slider } from "widgets.slint";
+import { Motion, Theme } from "theme.slint";
+import { AccentSource, Format, NewVmErrors, NewVmForm, SettingsForm } from "types.slint";
+import {
+    Button, ButtonKind, Field, Icon, InputBox, ModalPanel, Segments, Slider, Swatch, Swatches, Switch
+} from "widgets.slint";
 
 export component NewVmDialog inherits ModalPanel {
     in-out property <NewVmForm> form;
@@ -210,6 +212,119 @@ export component DeleteDialog inherits ModalPanel {
             kind: ButtonKind.danger-filled;
             in-dialog: true;
             clicked => { root.confirmed(); }
+        }
+    }
+}
+
+// Every change applies at once, so there's nothing to confirm or cancel.
+export component SettingsDialog inherits ModalPanel {
+    in-out property <SettingsForm> form;
+    in property <[Swatch]> presets;
+    // Whether the desktop had an accent to offer when the theme last asked for it.
+    in property <bool> desktop-has-accent;
+    // Why settings can't be loaded or saved, if they can't.
+    in property <string> problem;
+    callback changed();
+    // Gives the message for a colour that isn't one, or an empty string.
+    pure callback validate-accent(hex: string) -> string;
+    // Which preset this is, or -1.
+    pure callback preset-of(hex: string) -> int;
+    pure callback preset-hex(index: int) -> string;
+
+    private property <[AccentSource]> sources: [AccentSource.system, AccentSource.neutral, AccentSource.custom];
+
+    title: "Settings";
+    centred-height: 428px;
+
+    opened => { source.focus(); }
+
+    VerticalLayout {
+        spacing: 12px;
+        Text {
+            text: "Theme & appearance";
+            color: Theme.accent-primary;
+            font-size: 13px;
+            font-weight: 600;
+        }
+        Field {
+            label: "Accent";
+            helper: root.form.accent == AccentSource.neutral ? "Plain greys, whatever the desktop uses."
+                : root.form.accent == AccentSource.custom ? "Colours are softened to keep text readable."
+                : root.desktop-has-accent ? "Follows your desktop's accent colour."
+                : "Your desktop doesn't offer an accent colour, so this looks like Neutral.";
+            source := Segments {
+                label: "Accent";
+                options: ["System", "Neutral", "Custom"];
+                current: root.form.accent == AccentSource.system ? 0
+                    : root.form.accent == AccentSource.neutral ? 1
+                    : 2;
+                chosen(index) => {
+                    root.form.accent = root.sources[index];
+                    root.changed();
+                }
+            }
+        }
+    }
+
+    if root.form.accent == AccentSource.custom: Field {
+        private property <float> presence: 0;
+        animate presence { duration: Motion.standard; easing: Motion.ease; }
+        init => { self.presence = 1; }
+        opacity: self.presence;
+
+        label: "Custom accent";
+        helper: "Pick one, or enter a hex code.";
+        error: root.validate-accent(root.form.custom-accent);
+        HorizontalLayout {
+            spacing: 24px;
+            VerticalLayout {
+                alignment: center;
+                Swatches {
+                    label: "Accent presets";
+                    options: root.presets;
+                    current: root.preset-of(root.form.custom-accent);
+                    chosen(index) => {
+                        root.form.custom-accent = root.preset-hex(index);
+                        root.changed();
+                    }
+                }
+            }
+            InputBox {
+                horizontal-stretch: 1;
+                label: "Accent hex code";
+                placeholder: "#3584e4";
+                text <=> root.form.custom-accent;
+                error: root.validate-accent(root.form.custom-accent);
+                edited => { root.changed(); }
+            }
+        }
+    }
+
+    Switch {
+        label: "Reduce motion";
+        helper: "Turns off fades and other animations.";
+        checked: root.form.reduced-motion;
+        toggled => {
+            root.form.reduced-motion = !root.form.reduced-motion;
+            root.changed();
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 16px;
+        Text {
+            horizontal-stretch: 1;
+            text: root.problem;
+            color: Theme.danger;
+            font-size: Theme.caption;
+            wrap: word-wrap;
+            vertical-alignment: center;
+        }
+        Button {
+            text: "Done";
+            kind: ButtonKind.filled;
+            in-dialog: true;
+            clicked => { root.dismissed(); }
         }
     }
 }

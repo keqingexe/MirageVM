@@ -1,12 +1,16 @@
 import { Motion, Theme } from "theme.slint";
-import { Dialog, Feed, NewVmErrors, NewVmForm, Status, VmStatus, VmView } from "types.slint";
-import { Button, ButtonKind, Icon, Modal } from "widgets.slint";
+import {
+    AccentSource, Dialog, Feed, NewVmErrors, NewVmForm, SettingsForm, Status, VmStatus, VmView
+} from "types.slint";
+import { Button, ButtonKind, Icon, IconButton, Modal, Swatch } from "widgets.slint";
 import { Sidebar } from "sidebar.slint";
 import { Toolbar, VmCards, VmHeader } from "details.slint";
 import { Console } from "console.slint";
-import { DeleteDialog, NewVmDialog } from "dialogs.slint";
+import { DeleteDialog, NewVmDialog, SettingsDialog } from "dialogs.slint";
 
-export { Dialog, Feed, NewVmErrors, NewVmForm, Status, Theme, VmStatus, VmView }
+export {
+    AccentSource, Dialog, Feed, NewVmErrors, NewVmForm, SettingsForm, Status, Swatch, Theme, VmStatus, VmView
+}
 
 component EmptyState inherits VerticalLayout {
     in property <string> heading;
@@ -62,6 +66,16 @@ export component AppWindow inherits Window {
     callback create-vm();
     pure callback validate-form(form: NewVmForm) -> NewVmErrors;
 
+    in-out property <SettingsForm> settings;
+    in property <[Swatch]> accent-presets;
+    in property <bool> desktop-has-accent: false;
+    in property <string> settings-problem;
+    callback open-settings();
+    callback settings-changed();
+    pure callback validate-accent(hex: string) -> string;
+    pure callback preset-of(hex: string) -> int;
+    pure callback preset-hex(index: int) -> string;
+
     callback start-vm(id: string);
     callback pause-vm(id: string);
     callback stop-vm(id: string);
@@ -107,7 +121,7 @@ export component AppWindow inherits Window {
     default-font-size: Theme.body;
 
     HorizontalLayout {
-        Sidebar {
+        sidebar := Sidebar {
             vms: root.vms;
             selected <=> root.selected;
             new-vm => { root.open-new-vm(); }
@@ -160,6 +174,17 @@ export component AppWindow inherits Window {
         }
     }
 
+    // In the sidebar's footer, but last in the tab order: Tab goes from the list of VMs straight on to
+    // what can be done with the selected one.
+    IconButton {
+        x: 16px;
+        y: root.height - (sidebar.footer-height + self.height) / 2;
+        icon: @image-url("icons/settings.svg");
+        label: "Settings";
+        tooltip: true;
+        clicked => { root.open-settings(); }
+    }
+
     if root.shown-dialog == Dialog.new-vm: NewVmDialog {
         width: 100%;
         height: 100%;
@@ -192,6 +217,25 @@ export component AppWindow inherits Window {
                 root.delete-vm(root.to-delete.id);
             }
         }
+        dismissed => { root.dialog = Dialog.none; }
+    }
+    if root.shown-dialog == Dialog.settings: SettingsDialog {
+        width: 100%;
+        height: 100%;
+        open: root.dialog == Dialog.settings;
+        closed => { root.shown-dialog = Dialog.none; }
+        form <=> root.settings;
+        presets: root.accent-presets;
+        desktop-has-accent: root.desktop-has-accent;
+        problem: root.settings-problem;
+        changed => {
+            if self.open {
+                root.settings-changed();
+            }
+        }
+        validate-accent(hex) => { root.validate-accent(hex) }
+        preset-of(hex) => { root.preset-of(hex) }
+        preset-hex(index) => { root.preset-hex(index) }
         dismissed => { root.dialog = Dialog.none; }
     }
 }

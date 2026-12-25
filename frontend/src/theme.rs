@@ -16,12 +16,28 @@ const SELECTED: f32 = 0.03;
 /// Barely visible: surfaces are meant to read as charcoal.
 const SURFACE: f32 = 0.002;
 
+/// What "Neutral" looks like: it has no hue to lend, which gives the colours in `ui/theme.slint`.
+pub const NEUTRAL: Color = Color::from_rgb_u8(128, 128, 128);
+
+/// Suggestions for a custom accent. They are what [`accent_primary`] makes of them, so a swatch
+/// shows exactly the colour it leads to.
+pub const PRESETS: [(&str, Color); 7] = [
+    ("Blue", Color::from_rgb_u8(0x9d, 0xcb, 0xf8)),
+    ("Teal", Color::from_rgb_u8(0x83, 0xd4, 0xd4)),
+    ("Green", Color::from_rgb_u8(0xa1, 0xd2, 0xa7)),
+    ("Gold", Color::from_rgb_u8(0xdd, 0xc4, 0x8a)),
+    ("Clay", Color::from_rgb_u8(0xf6, 0xb9, 0x9e)),
+    ("Rose", Color::from_rgb_u8(0xf8, 0xb4, 0xc3)),
+    ("Violet", Color::from_rgb_u8(0xd0, 0xbe, 0xf3)),
+];
+
 /// The desktop's accent colour, from the XDG settings portal. KDE Plasma, for one, can derive it
 /// from the wallpaper. `None` if the desktop doesn't publish one, or systemd's `busctl` tool is
 /// missing; the neutral colours in `ui/theme.slint` then stay.
 pub fn desktop_accent() -> Option<Color> {
     let output = Command::new("busctl")
-        // Startup waits for this. The portal normally answers within milliseconds.
+        // Startup, or a click in Settings, waits for this. The portal normally answers within
+        // milliseconds.
         .args(["--user", "--timeout=500ms", "call"])
         .arg("org.freedesktop.portal.Desktop")
         .arg("/org/freedesktop/portal/desktop")
@@ -48,10 +64,36 @@ fn parse_accent(reply: &str) -> Option<Color> {
     }
 }
 
+/// Reads `#3584e4`, with or without the `#`.
+pub fn parse_hex(text: &str) -> Option<Color> {
+    let text = text.trim();
+    let digits = text.strip_prefix('#').unwrap_or(text);
+    // `from_str_radix` would also take a sign.
+    if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let [_, r, g, b] = u32::from_str_radix(digits, 16).ok()?.to_be_bytes();
+    Some(Color::from_rgb_u8(r, g, b))
+}
+
+pub fn to_hex(color: Color) -> String {
+    let (r, g, b) = (color.red(), color.green(), color.blue());
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+/// `accent-primary` for this accent: the lightest and most colourful token, used for swatches.
+pub fn accent_primary(accent: Color) -> Color {
+    tone_of(accent, 80.0, ACCENT)
+}
+
+fn tone_of(accent: Color, tone: f32, max_chroma: f32) -> Color {
+    let seed = accent.to_oklch();
+    at_tone(seed.hue, seed.chroma.min(max_chroma), tone)
+}
+
 /// Recolours the window to go with `accent`.
 pub fn apply(ui: &AppWindow, accent: Color) {
-    let seed = accent.to_oklch();
-    let tone = |tone, max_chroma| at_tone(seed.hue, seed.chroma.min(max_chroma), tone);
+    let tone = |tone, max_chroma| tone_of(accent, tone, max_chroma);
     let theme = ui.global::<Theme>();
 
     theme.set_surface_console(tone(4.0, SURFACE));
@@ -64,7 +106,7 @@ pub fn apply(ui: &AppWindow, accent: Color) {
     theme.set_border_subtle(tone(24.0, SURFACE));
     theme.set_border_strong(tone(50.0, SURFACE));
 
-    theme.set_accent_primary(tone(80.0, ACCENT));
+    theme.set_accent_primary(accent_primary(accent));
     theme.set_accent_on_primary(tone(20.0, ACCENT));
     theme.set_accent_container(tone(30.0, CONTAINER));
     theme.set_accent_on_container(tone(90.0, CONTAINER));
@@ -129,6 +171,28 @@ mod tests {
         assert_eq!(parse_accent("v (ddd) 0.1 0.2"), None);
         assert_eq!(parse_accent("v (ddd) -1 -1 -1"), None, "unset");
         assert_eq!(parse_accent("v (ddd) nan nan nan"), None);
+    }
+
+    #[test]
+    fn reads_hex_colours() {
+        let blue = Color::from_rgb_u8(0x35, 0x84, 0xe4);
+        for text in ["#3584e4", "3584E4", "  #3584e4 "] {
+            assert_eq!(parse_hex(text), Some(blue), "{text:?}");
+        }
+        for text in [
+            "", "#", "#358", "#3584e", "#3584e4f", "#3584eg", "+3584e", "##3584e", "blue", "ééé",
+        ] {
+            assert_eq!(parse_hex(text), None, "{text:?}");
+        }
+        assert_eq!(to_hex(blue), "#3584e4");
+        assert_eq!(to_hex(Color::from_rgb_u8(0, 10, 0)), "#000a00");
+    }
+
+    #[test]
+    fn presets_show_the_colour_they_lead_to() {
+        for (name, preset) in PRESETS {
+            assert_eq!(accent_primary(preset), preset, "{name}");
+        }
     }
 
     #[test]

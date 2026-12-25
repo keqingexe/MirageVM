@@ -180,6 +180,8 @@ export component Button inherits Rectangle {
 export component IconButton inherits Rectangle {
     in property <image> icon;
     in property <string> label;
+    // Shows the label to the right on hover, for a button without a caption nearby.
+    in property <bool> tooltip: false;
     in property <bool> enabled <=> press.enabled;
     in property <bool> in-dialog <=> press.in-dialog;
     in property <bool> tab-stop <=> press.tab-stop;
@@ -226,6 +228,29 @@ export component IconButton inherits Rectangle {
         width: 100%;
         height: 100%;
     }
+    // Not Slint's `Tooltip`: that one follows the mouse, and gets in the way at the window's edge.
+    if root.tooltip: Rectangle {
+        x: root.width + 8px;
+        width: name.preferred-width + 16px;
+        height: 24px;
+        border-radius: 8px;
+        background: Theme.surface-interactive;
+        border-width: 1px;
+        border-color: Theme.border-strong.with-alpha(0.6);
+        opacity: press.has-hover ? 1 : 0;
+        animate opacity {
+            // Passing over the button doesn't bring it up.
+            delay: press.has-hover ? 400ms : 0ms;
+            duration: Motion.quick;
+            easing: Motion.ease;
+        }
+        name := Text {
+            text: root.label;
+            color: Theme.text;
+            font-size: Theme.caption;
+            accessible-role: none;
+        }
+    }
 }
 
 // A label, its control, and one line of help or error text. The line is always there, so showing
@@ -264,6 +289,8 @@ export component InputBox inherits Rectangle {
     // Shows − and + buttons, and makes the up and down arrow keys step as well.
     in property <bool> stepper: false;
     callback accepted <=> input.accepted;
+    // The user changed the text.
+    callback edited <=> input.edited;
     callback stepped(direction: int);
 
     forward-focus: input;
@@ -484,6 +511,265 @@ export component Slider {
     }
 }
 
+// Makes a row of options a single tab stop, in which the arrow keys move the choice.
+component OptionKeys inherits FocusScope {
+    in property <int> count;
+    // -1 when none of them is chosen.
+    in property <int> current;
+    callback chosen(index: int);
+
+    public function choose(index: int) {
+        if index != root.current && index >= 0 && index < root.count {
+            root.chosen(index);
+        }
+    }
+    focus-on-click: false;
+    key-pressed(event) => {
+        if event.text == Key.RightArrow || event.text == Key.DownArrow {
+            root.choose(root.current + 1);
+            return accept;
+        }
+        if event.text == Key.LeftArrow || event.text == Key.UpArrow {
+            root.choose(root.current - 1);
+            return accept;
+        }
+        reject
+    }
+}
+
+// A few options side by side, one of which is chosen. Like `Slider`, this only reports a choice, and
+// the owner passes it back in.
+export component Segments inherits Rectangle {
+    in property <string> label;
+    in property <[string]> options;
+    in property <int> current;
+    callback chosen <=> keys.chosen;
+
+    private property <length> gap: 4px;
+    private property <length> segment-width: (root.width - 2 * root.gap) / max(1, root.options.length);
+    // Where the highlight is drawn. It glides to a new choice.
+    private property <float> position: root.current;
+    animate position { duration: Motion.standard; easing: Motion.ease; }
+
+    forward-focus: keys;
+    height: 44px;
+    border-radius: self.height / 2;
+    background: Theme.surface-base;
+    border-width: 1px;
+    border-color: Theme.border-strong;
+    accessible-role: radio-group;
+    accessible-label: root.label;
+
+    highlight := Rectangle {
+        x: root.gap + root.position * root.segment-width;
+        width: root.segment-width;
+        height: root.height - 2 * root.gap;
+        border-radius: self.height / 2;
+        background: Theme.accent-container;
+        FocusRing {
+            shown: keys.has-focus;
+            radius: highlight.border-radius;
+        }
+    }
+    keys := OptionKeys {
+        count: root.options.length;
+        current: root.current;
+
+        for option[index] in root.options: segment := Rectangle {
+            private property <bool> is-current: index == root.current;
+            private property <color> content: segment.is-current ? Theme.accent-on-container
+                : touch.has-hover ? Theme.text
+                : Theme.text-muted;
+            animate content { duration: Motion.quick; easing: Motion.ease; }
+
+            x: root.gap + index * root.segment-width;
+            width: root.segment-width;
+            height: highlight.height;
+            accessible-role: radio-button;
+            accessible-label: option;
+            accessible-checkable: true;
+            accessible-checked: segment.is-current;
+            accessible-action-default => {
+                touch.clicked();
+            }
+
+            Rectangle {
+                border-radius: highlight.border-radius;
+                background: segment.content;
+                opacity: touch.pressed ? 0.16 : touch.has-hover ? 0.1 : 0;
+                animate opacity { duration: Motion.quick; easing: Motion.ease; }
+            }
+            // The highlight alone would be hard to make out for some.
+            if segment.is-current: Icon {
+                x: caption.x - self.width - 6px;
+                size: 18px;
+                source: @image-url("icons/check.svg");
+                colorize: segment.content;
+            }
+            caption := Text {
+                text: option;
+                color: segment.content;
+                font-size: Theme.body;
+                font-weight: 600;
+                accessible-role: none;
+            }
+            touch := TouchArea {
+                mouse-cursor: MouseCursor.pointer;
+                clicked => {
+                    keys.choose(index);
+                }
+            }
+        }
+    }
+}
+
+export struct Swatch {
+    name: string,
+    shade: color,
+}
+
+// Colours to choose from. Works like `Segments`, but may have nothing chosen.
+export component Swatches inherits Rectangle {
+    in property <string> label;
+    in property <[Swatch]> options;
+    // -1 for none.
+    in property <int> current: -1;
+    callback chosen <=> keys.chosen;
+
+    private property <length> pitch: 40px;
+    private property <length> circle: 28px;
+
+    forward-focus: keys;
+    width: root.options.length * root.pitch - (root.pitch - root.circle);
+    height: 36px;
+    accessible-role: radio-group;
+    accessible-label: root.label;
+
+    keys := OptionKeys {
+        count: root.options.length;
+        current: root.current;
+
+        for swatch[index] in root.options: target := Rectangle {
+            private property <bool> is-current: index == root.current;
+
+            // Easier to hit than the circle that's drawn.
+            x: index * root.pitch - (self.width - root.circle) / 2;
+            width: 36px;
+            height: 36px;
+            accessible-role: radio-button;
+            accessible-label: swatch.name;
+            accessible-checkable: true;
+            accessible-checked: target.is-current;
+            accessible-action-default => {
+                touch.clicked();
+            }
+
+            Rectangle {
+                width: root.circle;
+                height: root.circle;
+                border-radius: root.circle / 2;
+                background: swatch.shade;
+                transform-scale: touch.pressed ? 0.9 : touch.has-hover ? 1.12 : 1;
+                animate transform-scale { duration: Motion.quick; easing: Motion.ease; }
+
+                if target.is-current: Icon {
+                    size: 18px;
+                    source: @image-url("icons/check.svg");
+                    colorize: Theme.accent-on-primary;
+                }
+                FocusRing {
+                    shown: keys.has-focus && index == max(0, root.current);
+                    radius: root.circle / 2;
+                }
+            }
+            touch := TouchArea {
+                mouse-cursor: MouseCursor.pointer;
+                clicked => {
+                    keys.choose(index);
+                }
+            }
+        }
+    }
+}
+
+// A switch with its description. All of it reacts to a click.
+export component Switch inherits Rectangle {
+    in property <string> label;
+    in property <string> helper;
+    in property <bool> checked;
+    callback toggled <=> press.clicked;
+
+    // From 0, off, to 1, on.
+    private property <float> position: root.checked ? 1 : 0;
+    animate position { duration: Motion.standard; easing: Motion.ease; }
+
+    forward-focus: press;
+    height: 44px;
+    accessible-role: switch;
+    accessible-label: root.label;
+    accessible-description: root.helper;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => {
+        root.toggled();
+    }
+
+    HorizontalLayout {
+        spacing: 16px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.label;
+                color: Theme.text;
+                font-size: Theme.body;
+                font-weight: 500;
+                accessible-role: none;
+            }
+            Text {
+                text: root.helper;
+                color: Theme.text-dim;
+                font-size: Theme.caption;
+                overflow: elide;
+                accessible-role: none;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            track := Rectangle {
+                width: 48px;
+                height: 28px;
+                border-radius: self.height / 2;
+                background: root.checked ? Theme.accent-primary : Theme.surface-base;
+                border-width: 2px;
+                border-color: root.checked ? Theme.accent-primary : Theme.border-strong;
+                animate background, border-color { duration: Motion.standard; easing: Motion.ease; }
+
+                Rectangle {
+                    x: 6px + root.position * (track.width - 12px - self.width);
+                    width: 16px;
+                    height: 16px;
+                    border-radius: 8px;
+                    background: root.checked ? Theme.accent-on-primary : Theme.text-muted;
+                    transform-scale: press.pressed ? 1.25 : press.has-hover ? 1.12 : 1;
+                    animate background { duration: Motion.standard; easing: Motion.ease; }
+                    animate transform-scale { duration: Motion.quick; easing: Motion.ease; }
+                }
+                FocusRing {
+                    shown: press.show-focus;
+                    radius: track.border-radius;
+                }
+            }
+        }
+    }
+    press := Pressable {
+        width: 100%;
+        height: 100%;
+        in-dialog: true;
+    }
+}
+
 export component Meter inherits Rectangle {
     in property <string> label;
     // 0 to 1.
@@ -556,6 +842,9 @@ export component ScrollThumb {
 export component ModalPanel inherits Rectangle {
     in property <string> title;
     in property <length> panel-width: 560px;
+    // What to centre it by. A dialog that can grow gives its greatest height, so that its top edge,
+    // and what's under the mouse, stays where it is.
+    in property <length> centred-height: content.preferred-height;
     in property <bool> open: true;
     // The user wants it closed.
     callback dismissed();
@@ -613,7 +902,7 @@ export component ModalPanel inherits Rectangle {
         Rectangle {
             width: min(root.panel-width, root.width - 48px);
             height: content.preferred-height;
-            y: (parent.height - self.height) / 2 + (1 - root.presence) * 16px;
+            y: (parent.height - root.centred-height) / 2 + (1 - root.presence) * 16px;
             opacity: root.presence;
             transform-scale: 1 - (1 - root.presence) * 0.03;
             border-radius: Theme.radius-dialog;

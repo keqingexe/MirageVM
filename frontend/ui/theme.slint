@@ -1,8 +1,8 @@
 // Design tokens. Every colour, radius and size in the UI comes from here.
 
 export global Theme {
-    // Material You colours. The values here are the neutral fallback; at startup `src/theme.rs`
-    // replaces them with the same tones in the desktop's accent colour, if it has one.
+    // Material You colours. The values here are the neutral fallback; `src/theme.rs` replaces them
+    // with the same tones in the accent colour chosen in Settings, by default the desktop's.
 
     // Surfaces, darkest to lightest: higher ones are lighter instead of casting shadows.
     in property <color> surface-console: #0e0e0e;
@@ -52,17 +52,20 @@ export global Theme {
 
     // The desktop's monospace font. Set once at startup from Rust.
     in property <string> mono-family: "DejaVu Sans Mono";
+
+    // A setting. With it, everything in `Motion` takes no time at all.
+    in property <bool> reduced-motion: false;
 }
 
 // How things move. Every animation follows something the user did or a value that changed, and
 // ends: nothing loops, so an idle window doesn't redraw.
 export global Motion {
     // Hover, press and the slider.
-    out property <duration> quick: 120ms;
+    out property <duration> quick: Theme.reduced-motion ? 0ms : 120ms;
     // Letting go of a button, selection, status, and dialogs on their way out.
-    out property <duration> standard: 180ms;
+    out property <duration> standard: Theme.reduced-motion ? 0ms : 180ms;
     // Dialogs on their way in, the details of another VM, and meters.
-    out property <duration> slow: 220ms;
+    out property <duration> slow: Theme.reduced-motion ? 0ms : 220ms;
 
     // For changes in place.
     out property <easing> ease: ease-out;

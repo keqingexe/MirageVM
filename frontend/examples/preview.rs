@@ -3,34 +3,35 @@
 //!
 //! `cargo run -p vm-ui --example preview -- <scene> [neutral | <red> <green> <blue>]`
 //!
-//! It takes on the desktop's accent like the real window does, unless told to stay neutral or given
-//! another accent, with channels from 0 to 255.
+//! It takes on the desktop's accent like the real window does by default, unless told to stay neutral
+//! or given another accent, with channels from 0 to 255. Its settings work but aren't saved.
 
 use std::time::Duration;
 
 use slint::platform::WindowEvent;
-use slint::{Color, ComponentHandle, LogicalPosition, Model, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, SharedString, VecModel};
 use vm_ui::backend::{Handler, Request};
 use vm_ui::host::Host;
 use vm_ui::{
-    AppWindow, Dialog, Feed, NewVmForm, VmStatus, VmView, build, build_on, show_vms, theme,
+    AccentSource, AppWindow, Dialog, Feed, NewVmForm, SettingsForm, VmStatus, VmView, build_on,
+    show_vms, theme, use_settings,
 };
 
 const SCENES: &str = "running, paused, stopped, unsupported, waiting, long, scrolled, empty, disconnected, \
-                      new-vm, new-vm-errors, new-vm-disconnected, delete";
+                      new-vm, new-vm-errors, new-vm-disconnected, delete, settings, settings-errors";
 
 fn main() -> Result<(), slint::PlatformError> {
     let scene = std::env::args().nth(1).unwrap_or_else(|| "running".into());
     let backend = (!scene.ends_with("disconnected")).then(sample_backend);
+    let ui = build_on(Host::detect(), backend)?;
+    use_settings(&ui, None, theme::desktop_accent);
     let theme_args: Vec<String> = std::env::args().skip(2).collect();
-    let ui = if theme_args.is_empty() {
-        build(backend)?
-    } else {
-        build_on(Host::detect(), backend)?
-    };
     let channels: Vec<u8> = theme_args.iter().flat_map(|arg| arg.parse()).collect();
     if let [red, green, blue] = channels[..] {
-        theme::apply(&ui, Color::from_rgb_u8(red, green, blue));
+        let hex = format!("#{red:02x}{green:02x}{blue:02x}");
+        change_accent(&ui, AccentSource::Custom, &hex);
+    } else if !theme_args.is_empty() {
+        change_accent(&ui, AccentSource::Neutral, "");
     }
     if !scene.ends_with("disconnected") && scene != "empty" {
         show_vms(&ui, sample_vms(&scene));
@@ -76,12 +77,29 @@ fn main() -> Result<(), slint::PlatformError> {
             ui.set_selected(2);
             ui.set_dialog(Dialog::DeleteVm);
         }
+        "settings" => ui.invoke_open_settings(),
+        "settings-errors" => {
+            ui.invoke_open_settings();
+            change_accent(&ui, AccentSource::Custom, "#35g");
+            let problem = "config.toml has a syntax error. Until it's fixed, changes aren't saved.";
+            ui.set_settings_problem(problem.into());
+        }
         _ => {
             eprintln!("Unknown scene '{scene}'. Choose one of: {SCENES}");
             std::process::exit(2);
         }
     }
     ui.run()
+}
+
+/// Does what the Settings dialog does when another accent is chosen there.
+fn change_accent(ui: &AppWindow, accent: AccentSource, hex: &str) {
+    ui.set_settings(SettingsForm {
+        accent,
+        custom_accent: hex.into(),
+        reduced_motion: false,
+    });
+    ui.invoke_settings_changed();
 }
 
 /// Applies each request to the list on screen, so that the buttons can be tried out.

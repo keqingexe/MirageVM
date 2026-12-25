@@ -49,7 +49,18 @@ export struct NewVmErrors {
     iso-path: string,
 }
 
-export enum Dialog { none, new-vm, delete-vm }
+// Where the theme's accent comes from. In the order the Settings dialog lists them.
+export enum AccentSource { system, neutral, custom }
+
+// What the Settings dialog shows.
+export struct SettingsForm {
+    accent: AccentSource,
+    // As typed. An unfinished colour doesn't change the theme.
+    custom-accent: string,
+    reduced-motion: bool,
+}
+
+export enum Dialog { none, new-vm, delete-vm, settings }
 
 export global Status {
     pure public function label(status: VmStatus) -> string {

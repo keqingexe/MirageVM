@@ -4851,6 +4851,7 @@ dependencies = [
  "rfd",
  "slint",
  "slint-build",
+ "toml_edit",
  "vm-core",
 ]
 

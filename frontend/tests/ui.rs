@@ -1,6 +1,7 @@
 //! Drives the real window with key presses, without a display server.
 
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -14,7 +15,11 @@ use slint::{
 use vm_ui::backend::{Handler, Request};
 use vm_ui::host::Host;
 use vm_ui::new_vm::NewVm;
-use vm_ui::{AppWindow, Dialog, Feed, Theme, VmStatus, VmView, build_on, show_vms, theme};
+use vm_ui::settings::{self, Settings};
+use vm_ui::{
+    AccentSource, AppWindow, Dialog, Feed, Theme, VmStatus, VmView, build_on, show_vms, theme,
+    use_settings,
+};
 
 const SIZE: PhysicalSize = PhysicalSize {
     width: 1180,
@@ -653,6 +658,16 @@ fn assert_wcag_aa(t: &Theme, scheme: &str) {
     let (container, on_container) = (t.get_accent_container(), t.get_accent_on_container());
     button("New VM", on_container, container);
     text("selected name", on_container, t.get_surface_selected());
+    // Options side by side, and a switch.
+    button("option", t.get_text_muted(), t.get_surface_base());
+    button("option", t.get_text(), t.get_surface_base());
+    shape("switch off", t.get_text_muted(), t.get_surface_base());
+    shape(
+        "switch on",
+        t.get_accent_on_primary(),
+        t.get_accent_primary(),
+    );
+    text("tooltip", t.get_text(), t.get_surface_interactive());
     let notice = over(container, 0.55, t.get_surface_overlay());
     text("notice", on_container, notice);
     button("filled", t.get_accent_on_primary(), t.get_accent_primary());
@@ -767,4 +782,238 @@ fn a_grey_accent_gives_the_fallback_theme() {
     let fallback = tokens();
     theme::apply(&app.ui, Color::from_rgb_u8(128, 128, 128));
     assert_eq!(tokens(), fallback);
+}
+
+/// A settings file in a directory of its own, which is gone again after the test.
+struct SettingsFile(PathBuf);
+
+impl SettingsFile {
+    fn new(test: &str) -> Self {
+        let name = format!("miragevm-ui-{test}-{}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        Self(dir)
+    }
+
+    fn path(&self) -> PathBuf {
+        self.0.join("miragevm/config.toml")
+    }
+
+    fn load(&self) -> Settings {
+        settings::load(&self.path()).unwrap()
+    }
+}
+
+impl Drop for SettingsFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const DESKTOP_ACCENT: Color = Color::from_rgb_u8(173, 152, 42);
+
+impl App {
+    /// A window that keeps its settings in `file`, on a desktop with a golden accent.
+    fn with_settings(file: &SettingsFile) -> Self {
+        let app = Self::start(true);
+        use_settings(&app.ui, Some(file.path()), || Some(DESKTOP_ACCENT));
+        app.draw();
+        app
+    }
+
+    fn accent(&self) -> Color {
+        self.ui.global::<Theme>().get_accent_primary()
+    }
+}
+
+/// In the middle of the settings button, below the VM list.
+const SETTINGS_BUTTON: (f32, f32) = (32.0, 752.0);
+
+#[test]
+fn settings_open_from_the_sidebar() {
+    let file = SettingsFile::new("open");
+    let app = App::with_settings(&file);
+    app.click(SETTINGS_BUTTON.0, SETTINGS_BUTTON.1);
+    assert_eq!(app.ui.get_dialog(), Dialog::Settings);
+    app.press(Key::Escape);
+    assert_eq!(app.ui.get_dialog(), Dialog::None);
+
+    // From the keyboard, it's the last stop, after "New VM" in the sidebar and in the empty window.
+    app.tab(3);
+    app.press(" ");
+    assert_eq!(app.ui.get_dialog(), Dialog::Settings);
+    assert!(!file.path().exists(), "nothing was changed");
+}
+
+#[test]
+fn the_settings_button_shows_its_name() {
+    let app = App::start(true);
+    // To the right of the button.
+    let near = |frame: Frame| {
+        let pixels = (740..764).flat_map(|y| frame.row(y, 56..110));
+        pixels.map(|pixel| pixel.g).max().unwrap()
+    };
+    let before = near(app.draw());
+    app.point(SETTINGS_BUTTON);
+    assert_eq!(near(app.draw()), before, "too early");
+    let after = near(app.frame(1000));
+    assert!(after > before + 100, "went from {before} to {after}");
+    app.point((700.0, 300.0));
+    assert_eq!(near(app.draw()), before);
+}
+
+#[test]
+fn the_accent_source_applies_at_once_and_is_remembered() {
+    let file = SettingsFile::new("source");
+    let app = App::with_settings(&file);
+    assert_eq!(app.accent(), theme::accent_primary(DESKTOP_ACCENT));
+    app.ui.invoke_open_settings();
+    app.draw();
+
+    // The row of sources has focus.
+    app.press(Key::RightArrow);
+    assert_eq!(cast(app.accent()), 0, "neutral");
+    assert_eq!(file.load().accent, AccentSource::Neutral);
+
+    app.press(Key::RightArrow);
+    let blue = theme::PRESETS[0].1;
+    assert_eq!(app.accent(), blue);
+    assert_eq!(file.load().accent, AccentSource::Custom);
+
+    // Next are the swatches.
+    app.tab(1);
+    app.press(Key::RightArrow);
+    let teal = theme::PRESETS[1].1;
+    assert_eq!(app.accent(), teal);
+    assert_eq!(file.load().custom_accent, teal);
+
+    // The next window starts where this one ended.
+    use_settings(&app.ui, None, || None);
+    assert_eq!(cast(app.accent()), 0);
+    use_settings(&app.ui, Some(file.path()), || None);
+    assert_eq!(app.accent(), teal);
+}
+
+#[test]
+fn a_hex_accent_applies_once_it_is_complete() {
+    let file = SettingsFile::new("hex");
+    let app = App::with_settings(&file);
+    app.ui.invoke_open_settings();
+    app.draw();
+    app.press(Key::RightArrow);
+    app.press(Key::RightArrow);
+    app.tab(2);
+    let before = app.accent();
+    (0..7).for_each(|_| app.press(Key::Backspace));
+    app.type_text("#e0304");
+    assert_eq!(app.ui.get_settings().custom_accent, "#e0304");
+    assert_eq!(app.accent(), before);
+    app.type_text("0");
+    let red = Color::from_rgb_u8(0xe0, 0x30, 0x40);
+    assert_eq!(app.accent(), theme::accent_primary(red));
+    assert_eq!(file.load().custom_accent, red);
+
+    // What's left unfinished is gone the next time.
+    app.press(Key::Backspace);
+    app.press(Key::Escape);
+    app.ui.invoke_open_settings();
+    assert_eq!(app.ui.get_settings().custom_accent, "#e03040");
+}
+
+#[test]
+fn settings_work_with_the_mouse() {
+    let file = SettingsFile::new("mouse");
+    let app = App::with_settings(&file);
+    app.ui.invoke_open_settings();
+    app.draw();
+    let accent = |app: &App| app.ui.get_settings().accent;
+    // The dialog is 512px wide inside. Its top doesn't move when it grows.
+    let (left, segments_y) = (334.0, 326.0);
+    app.click(left + 256.0, segments_y);
+    assert_eq!(accent(&app), AccentSource::Neutral);
+    app.click(left + 430.0, segments_y);
+    assert_eq!(accent(&app), AccentSource::Custom);
+    app.click(left + 80.0, segments_y);
+    assert_eq!(accent(&app), AccentSource::System);
+    assert_eq!(file.load().accent, AccentSource::System);
+}
+
+#[test]
+fn a_desktop_without_an_accent_is_neutral() {
+    let app = App::start(true);
+    use_settings(&app.ui, None, || None);
+    assert_eq!(cast(app.accent()), 0);
+    assert!(!app.ui.get_desktop_has_accent());
+}
+
+#[test]
+fn reduced_motion_switches_animations_off() {
+    let file = SettingsFile::new("motion");
+    let app = App::with_settings(&file);
+    app.ui.invoke_open_settings();
+    app.draw();
+    app.tab(1);
+    app.press(" ");
+    assert!(file.load().reduced_motion);
+
+    // An empty spot in the sidebar, which the backdrop darkens. It's either clear or it isn't.
+    let backdrop = |ms| app.frame(ms).brightness(140, 700);
+    let open = backdrop(0);
+    app.tap(Key::Escape);
+    app.frame(0);
+    let clear = backdrop(0);
+    assert!(clear > open);
+    assert!(!app.window.has_active_animations());
+    for dialog in [Dialog::NewVm, Dialog::DeleteVm, Dialog::Settings] {
+        app.ui.set_dialog(dialog);
+        app.frame(0);
+        assert_eq!(backdrop(0), open, "{dialog:?} is there at once");
+        app.tap(Key::Escape);
+        app.frame(0);
+        assert_eq!(backdrop(0), clear, "{dialog:?} is gone at once");
+    }
+
+    app.ui.invoke_open_settings();
+    app.draw();
+    app.tab(1);
+    app.press(" ");
+    assert!(!file.load().reduced_motion);
+    app.tap(Key::Escape);
+    app.frame(0);
+    assert_between("closing", open, backdrop(50), clear);
+}
+
+#[test]
+fn a_problem_with_the_settings_file_is_shown() {
+    let file = SettingsFile::new("problem");
+    std::fs::create_dir_all(file.path().parent().unwrap()).unwrap();
+    std::fs::write(file.path(), "accent = ").unwrap();
+    let app = App::with_settings(&file);
+    assert_ne!(app.ui.get_settings_problem(), "");
+
+    // Changes still apply, and saving works again once the file is fixed.
+    app.ui.invoke_open_settings();
+    app.draw();
+    app.press(Key::RightArrow);
+    assert_eq!(cast(app.accent()), 0);
+    assert_ne!(app.ui.get_settings_problem(), "");
+    std::fs::write(file.path(), "").unwrap();
+    app.press(Key::LeftArrow);
+    assert_eq!(app.ui.get_settings_problem(), "");
+    assert_eq!(file.load(), Settings::default());
+}
+
+#[test]
+fn every_preset_is_readable() {
+    let app = App::start(true);
+    let t = app.ui.global::<Theme>();
+    for (name, preset) in theme::PRESETS {
+        theme::apply(&app.ui, preset);
+        assert_wcag_aa(&t, name);
+        // The check mark on a swatch is drawn in the current theme, whichever swatch it's on.
+        for (other, shade) in theme::PRESETS {
+            let ratio = contrast(t.get_accent_on_primary(), shade);
+            assert!(ratio >= 4.5, "{name} on {other} is {ratio:.2}:1");
+        }
+    }
 }

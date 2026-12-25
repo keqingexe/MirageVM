@@ -10,6 +10,8 @@ publish = false
 [dependencies]
 rfd = "0.18"
 slint = { version = "1.19", features = ["raw-window-handle-06"] }
+# Slint's build already uses this one. It keeps the comments in a hand-edited settings file.
+toml_edit = "0.25"
 
 [build-dependencies]
 slint-build = "1.19"

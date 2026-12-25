@@ -121,6 +121,8 @@ export component Sidebar inherits Rectangle {
     in property <[VmView]> vms;
     in-out property <int> selected;
     callback new-vm();
+    // Kept free below the list, for the window's settings button.
+    out property <length> footer-height: 56px;
 
     width: 280px;
     background: Theme.surface-sidebar;
@@ -134,6 +136,7 @@ export component Sidebar inherits Rectangle {
 
     VerticalLayout {
         padding-top: 20px;
+        padding-bottom: root.footer-height;
         spacing: 20px;
 
         HorizontalLayout {
@@ -223,6 +226,13 @@ export component Sidebar inherits Rectangle {
                     visible-height: list.visible-height;
                     content-y: list.content-y;
                     scrolled(y) => { list.content-y = y; }
+                }
+                // Where rows scroll out of sight, just above the footer.
+                Rectangle {
+                    y: parent.height;
+                    height: 1px;
+                    background: Theme.border-subtle;
+                    visible: list.content-height > list.visible-height;
                 }
             }
         }
