@@ -11,9 +11,8 @@ MirageVM/
 ├── Cargo.toml           # Root Cargo workspace
 ├── API_SPEC.md          # Complete `vm-core` Rust API & Slint integration guide
 ├── CLAUDE.md            # UI/Backend ownership & workflow rules
-└── crates/
-    ├── vm-core/         # KVM hypervisor engine, VM CRUD, JSON storage, host/VM metrics, COM1 (0x3f8) console
-    └── vm-ui/           # Native desktop UI (Slint, Material You 3)
+├── backend/             # `vm-core`: KVM hypervisor engine, VM CRUD, JSON storage, host/VM metrics, COM1 (0x3f8) console
+└── frontend/            # `vm-ui`: Native desktop UI (Slint, Material You 3)
 ```
 
 ## Quick Start

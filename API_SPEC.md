@@ -1,6 +1,6 @@
 # MirageVM `vm-core` API Specification (v1 — Slint Native Backend)
 
-This document is the canonical Rust contract between `crates/vm-core` (KVM hypervisor backend) and `crates/vm-ui` (native Slint desktop UI).
+This document is the canonical Rust contract between `backend/` (crate `vm-core`, KVM hypervisor backend) and `frontend/` (crate `vm-ui`, native Slint desktop UI).
 
 `vm-ui` links directly against `vm-core` in the same Cargo workspace — **no HTTP server, no JSON IPC overhead, and no Tokio runtime required**.
 
@@ -8,7 +8,7 @@ This document is the canonical Rust contract between `crates/vm-core` (KVM hyper
 
 ## 1. Entry Point (`Arc<VmManager>`)
 
-Create one shared `Arc<VmManager>` at startup in `crates/vm-ui/src/main.rs` and clone the `Arc` into Slint callbacks, `slint::Timer` ticks, and background threads:
+Create one shared `Arc<VmManager>` at startup in `frontend/src/main.rs` and clone the `Arc` into Slint callbacks, `slint::Timer` ticks, and background threads:
 
 ```rust
 use std::sync::Arc;

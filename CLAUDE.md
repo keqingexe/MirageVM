@@ -6,20 +6,20 @@ Instructions for Claude Code in this repository. These rules are strict.
 
 MirageVM is a custom Linux virtual machine manager, built as a Rust Cargo workspace.
 
-| Crate | Purpose | Owner |
+| Folder / Crate | Purpose | Owner |
 | --- | --- | --- |
-| `crates/vm-ui` | Native desktop UI: Slint, Material You 3 styling | Me (frontend) |
-| `crates/vm-core` | KVM hypervisor backend (`kvm-ioctls`, `vm-memory`), disk management & monitoring | Teammate (backend) |
+| `frontend/` (`vm-ui`) | Native desktop UI: Slint, Material You 3 styling | Me (frontend) |
+| `backend/` (`vm-core`) | KVM hypervisor backend (`kvm-ioctls`, `vm-memory`), disk management & monitoring | Teammate (backend) |
 
 ## Scope & Ownership
 
-- Only modify files inside `crates/vm-ui` unless explicitly instructed otherwise.
-- Never refactor, rename, or touch `crates/vm-core` without explicit approval.
+- Only modify files inside `frontend/` unless explicitly instructed otherwise.
+- Never refactor, rename, or touch `backend/` without explicit approval.
 - Never change shared workspace contracts without explicit approval: `VmConfig`,
   `VmState`, `VmError`, and any traits or IPC types.
-- Root workspace files (such as `Cargo.toml`) are outside `crates/vm-ui`: ask first.
+- Root workspace files (such as `Cargo.toml`) are outside `frontend/`: ask first.
 - If a UI task needs a backend change, stop and describe the change needed so it
-  can go to the backend owner. Do not work around it inside `vm-ui`.
+  can go to the backend owner. Do not work around it inside `frontend/`.
 
 ## Code Style & Architecture
 
