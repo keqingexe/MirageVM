@@ -12,10 +12,8 @@ rfd = "0.18"
 slint = { version = "1.19", features = ["raw-window-handle-06"] }
 # Slint's build already uses this one. It keeps the comments in a hand-edited settings file.
 toml_edit = "0.25"
+uuid.workspace = true
+vm-core = { path = "../backend" }
 
 [build-dependencies]
 slint-build = "1.19"
-
-[dev-dependencies]
-# Moves up to `dependencies` once `src/backend.rs` connects to it.
-vm-core = { path = "../backend" }

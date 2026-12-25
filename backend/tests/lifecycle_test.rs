@@ -1,7 +1,10 @@
 use std::time::Duration;
 
 use uuid::Uuid;
-use vm_core::{ConsoleStreamKind, CreateVmRequest, UpdateVmRequest, VmManager, VmState};
+use vm_core::{
+    ConsoleStreamKind, CreateVmRequest, KeyEvent, PointerEvent, UpdateVmRequest, VmManager,
+    VmState, DISPLAY_HEIGHT, DISPLAY_WIDTH,
+};
 
 fn temp_data_dir() -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("miragevm-test-{}", Uuid::new_v4()));
@@ -122,6 +125,35 @@ fn kvm_16bit_serial_boot_and_mpsc_subscription() {
     assert_eq!(metrics.state, VmState::Running);
     assert!(metrics.serial_bytes_emitted > 0);
     assert!(metrics.io_exits > 0);
+
+    // Verify virtual display framebuffer & keyboard/pointer input.
+    let fb1 = manager.vm_framebuffer(vm.config.id).unwrap().unwrap();
+    assert_eq!(fb1.width, DISPLAY_WIDTH);
+    assert_eq!(fb1.height, DISPLAY_HEIGHT);
+    assert_eq!(fb1.rgba.len(), (DISPLAY_WIDTH * DISPLAY_HEIGHT * 4) as usize);
+
+    manager
+        .send_key_event(
+            vm.config.id,
+            KeyEvent {
+                text: "A".into(),
+                pressed: true,
+            },
+        )
+        .unwrap();
+    manager
+        .send_pointer_event(
+            vm.config.id,
+            PointerEvent {
+                x: 100,
+                y: 80,
+                buttons: 1,
+            },
+        )
+        .unwrap();
+
+    let fb2 = manager.vm_framebuffer(vm.config.id).unwrap().unwrap();
+    assert!(fb2.revision > fb1.revision);
 
     let paused = manager.pause_vm(vm.config.id).unwrap();
     assert_eq!(paused.state, VmState::Paused);

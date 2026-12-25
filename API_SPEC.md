@@ -152,6 +152,31 @@ pub struct ConsoleEvent {
 }
 ```
 
+### `FramebufferSnapshot`, `KeyEvent`, `PointerEvent` (VM Display Window)
+```rust
+pub const DISPLAY_WIDTH: u32 = 640;
+pub const DISPLAY_HEIGHT: u32 = 400;
+
+pub struct FramebufferSnapshot {
+    pub vm_id: Uuid,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,   // tightly packed width * height * 4 RGBA8 bytes
+    pub revision: u64,   // monotonically increasing; skip UI re-upload when unchanged
+}
+
+pub struct KeyEvent {
+    pub text: String,
+    pub pressed: bool,
+}
+
+pub struct PointerEvent {
+    pub x: u32,
+    pub y: u32,
+    pub buttons: u8,     // bit 0 = left, bit 1 = right, bit 2 = middle
+}
+```
+
 ### `VmError` & `ErrorDetail`
 ```rust
 pub enum VmError {
@@ -187,6 +212,9 @@ Call `err.code()` (`"VM_NOT_FOUND"`, `"KVM_UNAVAILABLE"`, `"INVALID_STATE"`, etc
 | `resume_vm` | `(&self, vm_id: Uuid) -> Result<VmSummary>` | Resumes a `Paused` VM |
 | `stop_vm` | `(&self, vm_id: Uuid) -> Result<VmSummary>` | Stops a `Running`/`Paused` VM and releases KVM + guest RAM |
 | `vm_metrics` | `(&self, vm_id: Uuid) -> Result<VmMetrics>` | Live VM CPU/RAM/uptime/serial/IO metrics |
+| `vm_framebuffer` | `(&self, vm_id: Uuid) -> Result<Option<FramebufferSnapshot>>` | Latest RGBA8 display frame (`None` when Stopped) |
+| `send_key_event` | `(&self, vm_id: Uuid, event: KeyEvent) -> Result<()>` | Forwards keyboard input from VM display window to guest |
+| `send_pointer_event` | `(&self, vm_id: Uuid, event: PointerEvent) -> Result<()>` | Forwards mouse coordinates/buttons to guest |
 | `get_console_events` | `(&self, vm_id: Uuid, since_seq: Option<u64>, limit: Option<usize>) -> Result<Vec<ConsoleEvent>>` | Polling getter over the 2048-event ring buffer |
 | `subscribe_console` | `(&self, vm_id: Uuid) -> Result<std::sync::mpsc::Receiver<ConsoleEvent>>` | Live push stream for background threads |
 | `clear_console` | `(&self, vm_id: Uuid) -> Result<()>` | Clears buffered console events for a VM |
@@ -223,6 +251,21 @@ std::thread::spawn(move || {
         });
     }
 });
+```
+
+### Pattern D — Live VM Display Window (`slint::Image::from_rgba8`)
+```rust
+if let Ok(Some(fb)) = manager.vm_framebuffer(vm_id) {
+    if fb.revision != last_revision {
+        last_revision = fb.revision;
+        let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+            &fb.rgba,
+            fb.width,
+            fb.height,
+        );
+        display_window.set_frame(slint::Image::from_rgba8(buf));
+    }
+}
 ```
 
 ### Pattern C — Non-blocking Start/Stop Callbacks

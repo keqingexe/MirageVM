@@ -9,9 +9,12 @@ use std::time::Instant;
 use chrono::{DateTime, Utc};
 
 use crate::console::ConsoleChannel;
+use crate::display::VirtualDisplay;
 use crate::error::{Result, VmError};
 use crate::hypervisor::vcpu::{run_kvm_guest, VcpuControl, VmRuntimeStats};
-use crate::models::{LogLevel, VmConfig, VmMetrics, VmState};
+use crate::models::{
+    FramebufferSnapshot, KeyEvent, LogLevel, PointerEvent, VmConfig, VmMetrics, VmState,
+};
 
 /// Live execution handle for a running or paused KVM virtual machine.
 pub struct VmInstance {
@@ -19,6 +22,7 @@ pub struct VmInstance {
     control: Arc<VcpuControl>,
     stats: Arc<VmRuntimeStats>,
     console: Arc<ConsoleChannel>,
+    display: Arc<VirtualDisplay>,
     started_at: DateTime<Utc>,
     started_instant: Instant,
     worker: Option<JoinHandle<()>>,
@@ -29,6 +33,12 @@ impl VmInstance {
     pub fn start(config: VmConfig, console: Arc<ConsoleChannel>) -> Result<Self> {
         let control = Arc::new(VcpuControl::new());
         let stats = Arc::new(VmRuntimeStats::default());
+        let display = Arc::new(VirtualDisplay::new(
+            config.id,
+            &config.name,
+            config.vcpu_count,
+            config.memory_mb,
+        ));
         let started_at = Utc::now();
         let started_instant = Instant::now();
 
@@ -36,13 +46,18 @@ impl VmInstance {
         let thread_control = Arc::clone(&control);
         let thread_stats = Arc::clone(&stats);
         let thread_console = Arc::clone(&console);
+        let thread_display = Arc::clone(&display);
 
         let worker = thread::Builder::new()
             .name(format!("mirage-vcpu-{}", config.id))
             .spawn(move || {
-                if let Err(err) =
-                    run_kvm_guest(&thread_config, &thread_control, &thread_stats, &thread_console)
-                {
+                if let Err(err) = run_kvm_guest(
+                    &thread_config,
+                    &thread_control,
+                    &thread_stats,
+                    &thread_console,
+                    &thread_display,
+                ) {
                     let msg = err.to_string();
                     thread_console.emit_log(LogLevel::Error, format!("Hypervisor error: {msg}"));
                     thread_control.set_error(msg);
@@ -55,6 +70,7 @@ impl VmInstance {
             control,
             stats,
             console,
+            display,
             started_at,
             started_instant,
             worker: Some(worker),
@@ -116,6 +132,18 @@ impl VmInstance {
         if let Some(handle) = self.worker.take() {
             let _ = handle.join();
         }
+    }
+
+    pub fn framebuffer(&self) -> FramebufferSnapshot {
+        self.display.snapshot()
+    }
+
+    pub fn send_key(&self, event: KeyEvent) {
+        self.display.handle_key(&event);
+    }
+
+    pub fn send_pointer(&self, event: PointerEvent) {
+        self.display.handle_pointer(&event);
     }
 
     pub fn metrics(&self) -> VmMetrics {

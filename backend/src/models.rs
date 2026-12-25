@@ -149,3 +149,31 @@ pub struct ConsoleEvent {
     pub data: String,
     pub timestamp: DateTime<Utc>,
 }
+
+/// RGBA8 framebuffer snapshot of a VM's virtual display, directly consumable by Slint's
+/// `SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&fb.rgba, fb.width, fb.height)`.
+#[derive(Debug, Clone)]
+pub struct FramebufferSnapshot {
+    pub vm_id: Uuid,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    /// Monotonically increasing revision counter; unchanged revisions can be skipped by the UI.
+    pub revision: u64,
+}
+
+/// Keyboard input event forwarded from the VM display window to the guest.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeyEvent {
+    pub text: String,
+    pub pressed: bool,
+}
+
+/// Pointer (mouse) event forwarded from the VM display window to the guest.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct PointerEvent {
+    pub x: u32,
+    pub y: u32,
+    /// Bitmask: bit 0 = left, bit 1 = right, bit 2 = middle.
+    pub buttons: u8,
+}

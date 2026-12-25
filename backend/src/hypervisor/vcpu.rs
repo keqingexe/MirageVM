@@ -7,6 +7,7 @@ use kvm_ioctls::{Kvm, VcpuExit};
 use vm_memory::{Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
 
 use crate::console::ConsoleChannel;
+use crate::display::VirtualDisplay;
 use crate::error::{Result, VmError};
 use crate::hypervisor::x86_16bit::{
     build_serial_hello_payload, COM1_DATA_PORT, COM1_LSR_PORT, REAL_MODE_LOAD_ADDR,
@@ -98,6 +99,7 @@ pub fn run_kvm_guest(
     control: &Arc<VcpuControl>,
     stats: &Arc<VmRuntimeStats>,
     console: &Arc<ConsoleChannel>,
+    display: &Arc<VirtualDisplay>,
 ) -> Result<()> {
     console.emit_log(
         LogLevel::Info,
@@ -182,6 +184,9 @@ pub fn run_kvm_guest(
             REAL_MODE_LOAD_ADDR
         ),
     );
+    if let Some(ref iso) = config.iso_path {
+        display.write_text(&format!("Attached ISO: {iso}\r\n"));
+    }
 
     let mut serial_line_buf: Vec<u8> = Vec::with_capacity(128);
     let mut guest_halted = false;
@@ -214,7 +219,7 @@ pub fn run_kvm_guest(
                         .fetch_add(data.len() as u64, Ordering::Relaxed);
                     serial_line_buf.extend_from_slice(data);
                     if data.contains(&b'\n') || serial_line_buf.len() >= 128 {
-                        flush_serial_buffer(&mut serial_line_buf, console);
+                        flush_serial_buffer(&mut serial_line_buf, console, display);
                     }
                 }
             }
@@ -231,7 +236,7 @@ pub fn run_kvm_guest(
                 }
             }
             VcpuExit::Hlt => {
-                flush_serial_buffer(&mut serial_line_buf, console);
+                flush_serial_buffer(&mut serial_line_buf, console, display);
                 guest_halted = true;
                 console.emit_log(
                     LogLevel::Info,
@@ -239,7 +244,7 @@ pub fn run_kvm_guest(
                 );
             }
             VcpuExit::Shutdown => {
-                flush_serial_buffer(&mut serial_line_buf, console);
+                flush_serial_buffer(&mut serial_line_buf, console, display);
                 console.emit_log(LogLevel::Info, "Guest initiated shutdown.");
                 break;
             }
@@ -253,18 +258,23 @@ pub fn run_kvm_guest(
         }
     }
 
-    flush_serial_buffer(&mut serial_line_buf, console);
+    flush_serial_buffer(&mut serial_line_buf, console, display);
     stats.estimated_memory_used_mb.store(0, Ordering::Relaxed);
     control.set_state(VmState::Stopped);
     console.emit_log(LogLevel::Info, "VM vCPU loop exited cleanly.");
     Ok(())
 }
 
-fn flush_serial_buffer(buf: &mut Vec<u8>, console: &ConsoleChannel) {
+fn flush_serial_buffer(
+    buf: &mut Vec<u8>,
+    console: &ConsoleChannel,
+    display: &VirtualDisplay,
+) {
     if buf.is_empty() {
         return;
     }
     let text = String::from_utf8_lossy(buf).into_owned();
     buf.clear();
+    display.write_text(&text);
     console.emit_serial(text);
 }

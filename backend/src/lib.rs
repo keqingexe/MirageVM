@@ -10,6 +10,7 @@
 //! - [`ConsoleChannel`], [`ConsoleEvent`], [`ConsoleStreamKind`], [`LogLevel`]
 
 pub mod console;
+pub mod display;
 pub mod error;
 pub mod hypervisor;
 pub mod kvm_check;
@@ -19,12 +20,13 @@ pub mod monitor;
 pub mod storage;
 
 pub use console::ConsoleChannel;
+pub use display::{VirtualDisplay, DISPLAY_HEIGHT, DISPLAY_WIDTH};
 pub use error::{ErrorDetail, Result, VmError};
 pub use kvm_check::check_kvm_status;
 pub use manager::VmManager;
 pub use models::{
-    ConsoleEvent, ConsoleStreamKind, CreateVmRequest, HostResources, KvmStatus, LogLevel,
-    UpdateVmRequest, VmConfig, VmMetrics, VmState, VmSummary,
+    ConsoleEvent, ConsoleStreamKind, CreateVmRequest, FramebufferSnapshot, HostResources, KeyEvent,
+    KvmStatus, LogLevel, PointerEvent, UpdateVmRequest, VmConfig, VmMetrics, VmState, VmSummary,
 };
 pub use monitor::HostMonitor;
 pub use storage::VmStore;

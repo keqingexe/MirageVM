@@ -11,8 +11,8 @@ use crate::error::{Result, VmError};
 use crate::hypervisor::VmInstance;
 use crate::kvm_check::check_kvm_status;
 use crate::models::{
-    ConsoleEvent, CreateVmRequest, HostResources, KvmStatus, LogLevel, UpdateVmRequest, VmConfig,
-    VmMetrics, VmState, VmSummary,
+    ConsoleEvent, CreateVmRequest, FramebufferSnapshot, HostResources, KeyEvent, KvmStatus,
+    LogLevel, PointerEvent, UpdateVmRequest, VmConfig, VmMetrics, VmState, VmSummary,
 };
 use crate::monitor::HostMonitor;
 use crate::storage::VmStore;
@@ -375,6 +375,44 @@ impl VmManager {
                 timestamp: Utc::now(),
             })
         }
+    }
+
+    /// Returns the latest RGBA8 virtual display framebuffer if the VM is Running or Paused.
+    /// Returns `Ok(None)` when the VM is Stopped.
+    pub fn vm_framebuffer(&self, vm_id: Uuid) -> Result<Option<FramebufferSnapshot>> {
+        let _ = self.get_config_cloned(vm_id)?;
+        let instances = self.instances.lock().expect("instances mutex poisoned");
+        Ok(instances.get(&vm_id).map(|inst| inst.framebuffer()))
+    }
+
+    /// Forwards a keyboard event from the VM display window to a running VM.
+    pub fn send_key_event(&self, vm_id: Uuid, event: KeyEvent) -> Result<()> {
+        let _ = self.get_config_cloned(vm_id)?;
+        let instances = self.instances.lock().expect("instances mutex poisoned");
+        let inst = instances
+            .get(&vm_id)
+            .ok_or_else(|| VmError::InvalidState {
+                vm_id,
+                action: "send_key_event",
+                current_state: VmState::Stopped.to_string(),
+            })?;
+        inst.send_key(event);
+        Ok(())
+    }
+
+    /// Forwards a pointer (mouse) event from the VM display window to a running VM.
+    pub fn send_pointer_event(&self, vm_id: Uuid, event: PointerEvent) -> Result<()> {
+        let _ = self.get_config_cloned(vm_id)?;
+        let instances = self.instances.lock().expect("instances mutex poisoned");
+        let inst = instances
+            .get(&vm_id)
+            .ok_or_else(|| VmError::InvalidState {
+                vm_id,
+                action: "send_pointer_event",
+                current_state: VmState::Stopped.to_string(),
+            })?;
+        inst.send_pointer(event);
+        Ok(())
     }
 
     /// Retrieves buffered serial (`0x3f8`) outputs and system logs for a VM.
