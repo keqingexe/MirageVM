@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
-use tokio::sync::broadcast;
 use uuid::Uuid;
 
 use crate::console::ConsoleChannel;
-use crate::error::{MirageError, Result};
+use crate::error::{Result, VmError};
 use crate::hypervisor::VmInstance;
 use crate::kvm_check::check_kvm_status;
 use crate::models::{
@@ -17,7 +17,10 @@ use crate::models::{
 use crate::monitor::HostMonitor;
 use crate::storage::VmStore;
 
-/// Thread-safe coordinator for MirageVM CRUD, KVM lifecycle, metrics, and console streams.
+/// Thread-safe backend facade for `crates/vm-ui` (Slint).
+///
+/// Wrap in `Arc<VmManager>` and share freely across Slint callbacks, `slint::Timer` ticks,
+/// and background worker threads.
 pub struct VmManager {
     store: VmStore,
     host_monitor: HostMonitor,
@@ -27,7 +30,7 @@ pub struct VmManager {
 }
 
 impl VmManager {
-    /// Initializes a [`VmManager`] using `data_dir` (or the default XDG data directory).
+    /// Initializes a [`VmManager`] using `data_dir` (or `$XDG_DATA_HOME/miragevm`).
     pub fn new(data_dir: Option<PathBuf>) -> Result<Self> {
         let store = VmStore::open(data_dir)?;
         let persisted = store.load_all()?;
@@ -49,7 +52,7 @@ impl VmManager {
         })
     }
 
-    /// Checks `/dev/kvm` availability, permissions, and KVM API version.
+    /// Checks `/dev/kvm` availability, permissions, CPU virt flag, and KVM API capabilities.
     pub fn check_kvm(&self) -> KvmStatus {
         check_kvm_status()
     }
@@ -63,20 +66,20 @@ impl VmManager {
     pub fn create_vm(&self, req: CreateVmRequest) -> Result<VmSummary> {
         let name = req.name.trim().to_string();
         if name.is_empty() {
-            return Err(MirageError::InvalidConfig("VM name cannot be empty".into()));
+            return Err(VmError::InvalidConfig("VM name cannot be empty".into()));
         }
         if req.vcpu_count == 0 || req.vcpu_count > 128 {
-            return Err(MirageError::InvalidConfig(
+            return Err(VmError::InvalidConfig(
                 "vcpu_count must be between 1 and 128".into(),
             ));
         }
         if req.memory_mb < 16 {
-            return Err(MirageError::InvalidConfig(
+            return Err(VmError::InvalidConfig(
                 "memory_mb must be at least 16 MB".into(),
             ));
         }
         if req.disk_size_gb == 0 || req.disk_size_gb > 16_384 {
-            return Err(MirageError::InvalidConfig(
+            return Err(VmError::InvalidConfig(
                 "disk_size_gb must be between 1 and 16384 GB".into(),
             ));
         }
@@ -86,7 +89,7 @@ impl VmManager {
             .values()
             .any(|c| c.name.eq_ignore_ascii_case(&name))
         {
-            return Err(MirageError::VmNameConflict(name));
+            return Err(VmError::VmNameConflict(name));
         }
 
         let id = Uuid::new_v4();
@@ -132,7 +135,7 @@ impl VmManager {
         })
     }
 
-    /// Lists all configured VMs with their live runtime states.
+    /// Lists all configured VMs ordered by creation time ascending.
     pub fn list_vms(&self) -> Vec<VmSummary> {
         let configs = self.configs.lock().expect("configs mutex poisoned");
         let instances = self.instances.lock().expect("instances mutex poisoned");
@@ -148,7 +151,7 @@ impl VmManager {
     /// Fetches a single VM's configuration and live runtime state.
     pub fn get_vm(&self, vm_id: Uuid) -> Result<VmSummary> {
         let configs = self.configs.lock().expect("configs mutex poisoned");
-        let cfg = configs.get(&vm_id).ok_or(MirageError::VmNotFound(vm_id))?;
+        let cfg = configs.get(&vm_id).ok_or(VmError::VmNotFound(vm_id))?;
         let instances = self.instances.lock().expect("instances mutex poisoned");
         Ok(self.build_summary(cfg, instances.get(&vm_id)))
     }
@@ -160,7 +163,7 @@ impl VmManager {
             if let Some(inst) = instances.get(&vm_id) {
                 let state = inst.state();
                 if state == VmState::Running || state == VmState::Paused {
-                    return Err(MirageError::InvalidState {
+                    return Err(VmError::InvalidState {
                         vm_id,
                         action: "update",
                         current_state: state.to_string(),
@@ -173,26 +176,26 @@ impl VmManager {
         if let Some(ref new_name) = req.name {
             let trimmed = new_name.trim();
             if trimmed.is_empty() {
-                return Err(MirageError::InvalidConfig("VM name cannot be empty".into()));
+                return Err(VmError::InvalidConfig("VM name cannot be empty".into()));
             }
             if configs
                 .values()
                 .any(|c| c.id != vm_id && c.name.eq_ignore_ascii_case(trimmed))
             {
-                return Err(MirageError::VmNameConflict(trimmed.to_string()));
+                return Err(VmError::VmNameConflict(trimmed.to_string()));
             }
         }
 
         let cfg = configs
             .get_mut(&vm_id)
-            .ok_or(MirageError::VmNotFound(vm_id))?;
+            .ok_or(VmError::VmNotFound(vm_id))?;
 
         if let Some(new_name) = req.name {
             cfg.name = new_name.trim().to_string();
         }
         if let Some(vcpus) = req.vcpu_count {
             if vcpus == 0 || vcpus > 128 {
-                return Err(MirageError::InvalidConfig(
+                return Err(VmError::InvalidConfig(
                     "vcpu_count must be between 1 and 128".into(),
                 ));
             }
@@ -200,7 +203,7 @@ impl VmManager {
         }
         if let Some(mem) = req.memory_mb {
             if mem < 16 {
-                return Err(MirageError::InvalidConfig(
+                return Err(VmError::InvalidConfig(
                     "memory_mb must be at least 16 MB".into(),
                 ));
             }
@@ -208,7 +211,7 @@ impl VmManager {
         }
         if let Some(disk_gb) = req.disk_size_gb {
             if disk_gb == 0 || disk_gb > 16_384 {
-                return Err(MirageError::InvalidConfig(
+                return Err(VmError::InvalidConfig(
                     "disk_size_gb must be between 1 and 16384 GB".into(),
                 ));
             }
@@ -237,7 +240,7 @@ impl VmManager {
         })
     }
 
-    /// Stops (if running) and permanently deletes a VM along with its sparse disk image.
+    /// Stops (if active) and permanently deletes a VM along with its sparse disk image.
     pub fn delete_vm(&self, vm_id: Uuid) -> Result<()> {
         if let Some(mut inst) = self
             .instances
@@ -252,7 +255,7 @@ impl VmManager {
             let mut configs = self.configs.lock().expect("configs mutex poisoned");
             let removed = configs
                 .remove(&vm_id)
-                .ok_or(MirageError::VmNotFound(vm_id))?;
+                .ok_or(VmError::VmNotFound(vm_id))?;
             let all: Vec<VmConfig> = configs.values().cloned().collect();
             self.store.save_all(&all)?;
             removed
@@ -266,7 +269,7 @@ impl VmManager {
         Ok(())
     }
 
-    /// Starts a stopped VM (or resumes it if currently paused).
+    /// Starts a stopped VM (or resumes it if paused).
     pub fn start_vm(&self, vm_id: Uuid) -> Result<VmSummary> {
         let cfg = self.get_config_cloned(vm_id)?;
         let console = self.get_or_create_console(vm_id);
@@ -275,7 +278,7 @@ impl VmManager {
         if let Some(existing) = instances.get(&vm_id) {
             match existing.state() {
                 VmState::Running => {
-                    return Err(MirageError::InvalidState {
+                    return Err(VmError::InvalidState {
                         vm_id,
                         action: "start",
                         current_state: VmState::Running.to_string(),
@@ -297,7 +300,7 @@ impl VmManager {
                 .error_message
                 .unwrap_or_else(|| "/dev/kvm is not accessible".into());
             console.emit_log(LogLevel::Error, format!("Cannot start VM: {reason}"));
-            return Err(MirageError::KvmUnavailable(reason));
+            return Err(VmError::KvmUnavailable(reason));
         }
 
         let instance = VmInstance::start(cfg.clone(), console)?;
@@ -328,7 +331,7 @@ impl VmManager {
         let instances = self.instances.lock().expect("instances mutex poisoned");
         let inst = instances
             .get(&vm_id)
-            .ok_or_else(|| MirageError::InvalidState {
+            .ok_or_else(|| VmError::InvalidState {
                 vm_id,
                 action: "pause",
                 current_state: VmState::Stopped.to_string(),
@@ -343,7 +346,7 @@ impl VmManager {
         let instances = self.instances.lock().expect("instances mutex poisoned");
         let inst = instances
             .get(&vm_id)
-            .ok_or_else(|| MirageError::InvalidState {
+            .ok_or_else(|| VmError::InvalidState {
                 vm_id,
                 action: "resume",
                 current_state: VmState::Stopped.to_string(),
@@ -374,7 +377,7 @@ impl VmManager {
         }
     }
 
-    /// Retrieves buffered serial port outputs and system logs for a VM.
+    /// Retrieves buffered serial (`0x3f8`) outputs and system logs for a VM.
     pub fn get_console_events(
         &self,
         vm_id: Uuid,
@@ -386,8 +389,9 @@ impl VmManager {
         Ok(channel.history(since_seq, limit))
     }
 
-    /// Subscribes to live serial console and system log events for a VM.
-    pub fn subscribe_console(&self, vm_id: Uuid) -> Result<broadcast::Receiver<ConsoleEvent>> {
+    /// Subscribes to live serial console and system log events over `std::sync::mpsc::Receiver`.
+    /// Designed for driving Slint UI updates via `slint::invoke_from_event_loop`.
+    pub fn subscribe_console(&self, vm_id: Uuid) -> Result<Receiver<ConsoleEvent>> {
         let _ = self.get_config_cloned(vm_id)?;
         let channel = self.get_or_create_console(vm_id);
         Ok(channel.subscribe())
@@ -407,7 +411,7 @@ impl VmManager {
             .expect("configs mutex poisoned")
             .get(&vm_id)
             .cloned()
-            .ok_or(MirageError::VmNotFound(vm_id))
+            .ok_or(VmError::VmNotFound(vm_id))
     }
 
     fn get_or_create_console(&self, vm_id: Uuid) -> Arc<ConsoleChannel> {

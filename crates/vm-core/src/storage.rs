@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::error::{MirageError, Result};
+use crate::error::{Result, VmError};
 use crate::models::VmConfig;
 
 const DB_FILENAME: &str = "vms.json";
@@ -26,7 +26,7 @@ pub struct VmStore {
 
 impl VmStore {
     /// Creates or opens a [`VmStore`] at `root_dir`.
-    /// If `root_dir` is `None`, defaults to `$XDG_DATA_HOME/miragevm` (or `~/.local/share/miragevm`).
+    /// Defaults to `$XDG_DATA_HOME/miragevm` (or `~/.local/share/miragevm`).
     pub fn open(root_dir: Option<PathBuf>) -> Result<Self> {
         let root = match root_dir {
             Some(dir) => dir,
@@ -68,7 +68,7 @@ impl VmStore {
         Ok(db.vms)
     }
 
-    /// Persists the full VM list atomically (write to temp file, then rename).
+    /// Persists the full VM list atomically (write temp file, then rename).
     pub fn save_all(&self, vms: &[VmConfig]) -> Result<()> {
         let db = VmDatabase {
             version: 1,
@@ -90,7 +90,7 @@ impl VmStore {
 
         let bytes = size_gb
             .checked_mul(1024 * 1024 * 1024)
-            .ok_or_else(|| MirageError::InvalidConfig("disk_size_gb overflow".into()))?;
+            .ok_or_else(|| VmError::InvalidConfig("disk_size_gb overflow".into()))?;
         file.set_len(bytes)?;
         Ok(())
     }

@@ -9,20 +9,6 @@ pub const COM1_LSR_PORT: u16 = 0x03fd;
 
 /// Builds a 16-bit x86 real-mode binary that writes `message` byte-by-byte to
 /// COM1 (`0x3f8`) via `out dx, al` and then executes `hlt`.
-///
-/// Memory layout when loaded at [`REAL_MODE_LOAD_ADDR`] (`0x1000`):
-/// ```text
-/// 0x1000: BA F8 03        mov dx, 0x03f8
-/// 0x1003: BE 11 10        mov si, 0x1011
-/// 0x1006: AC              lodsb
-/// 0x1007: 84 C0           test al, al
-/// 0x1009: 74 03           jz   0x100e
-/// 0x100b: EE              out  dx, al
-/// 0x100c: EB F8           jmp  0x1006
-/// 0x100e: F4              hlt
-/// 0x100f: EB FD           jmp  0x100e
-/// 0x1011: <message bytes>\0
-/// ```
 pub fn build_serial_hello_payload(vm_name: &str, vcpu_count: u32, memory_mb: u64) -> Vec<u8> {
     let message = format!(
         "MirageVM Hypervisor v0.1.0 (x86 16-bit real-mode test)\r\n\
@@ -49,7 +35,7 @@ pub fn build_serial_hello_payload(vm_name: &str, vcpu_count: u32, memory_mb: u64
     ]);
     debug_assert_eq!(code.len(), HEADER_LEN as usize);
     code.extend_from_slice(message.as_bytes());
-    code.push(0x00); // null terminator
+    code.push(0x00);
     code
 }
 

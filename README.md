@@ -1,27 +1,27 @@
 # MirageVM
 
-Rust-based KVM hypervisor backend and virtual machine manager designed for Linux (CachyOS, PikaOS, Arch, Debian/Ubuntu) with a clean HTTP/WebSocket API and Tauri v2 IPC bridge.
+Native Linux virtual machine manager built as a Rust Cargo workspace with a KVM hypervisor backend (`vm-core`) and a Slint desktop UI (`vm-ui`).
+
+Designed for **CachyOS (Arch)** and **PikaOS (Debian/Ubuntu)** with standard Cargo dependencies and zero external C library requirements.
 
 ## Workspace Layout
 
 ```text
 MirageVM/
-├── API_SPEC.md                  # Quick reference API index
-└── backend/
-    ├── API_SPEC.md              # Full JSON schemas, TypeScript types & Tauri v2 wiring
-    ├── Cargo.toml               # Cargo workspace
-    └── crates/
-        ├── vm-core/             # KVM engine, VM CRUD, JSON storage, host/VM metrics, serial console
-        └── vm-api/              # Axum REST/WebSocket server (`mirage-server`) + Tauri v2 bridge
+├── Cargo.toml           # Root Cargo workspace
+├── API_SPEC.md          # Complete `vm-core` Rust API & Slint integration guide
+├── CLAUDE.md            # UI/Backend ownership & workflow rules
+└── crates/
+    ├── vm-core/         # KVM hypervisor engine, VM CRUD, JSON storage, host/VM metrics, COM1 (0x3f8) console
+    └── vm-ui/           # Native desktop UI (Slint, Material You 3)
 ```
 
 ## Quick Start
 
 ```bash
-cd backend
-cargo test
-cargo run --bin mirage-server
+cargo check
+cargo test --workspace
+cargo run -p vm-ui
 ```
 
-The API server listens on `http://127.0.0.1:7878` by default (`MIRAGE_BIND_ADDR` to override).
-VM configurations and sparse `.raw` disk images are stored in `~/.local/share/miragevm/` (`MIRAGE_DATA_DIR` to override).
+VM configurations and sparse `.raw` disk images are stored in `~/.local/share/miragevm/`.

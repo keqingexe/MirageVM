@@ -1,0 +1,10 @@
+[package]
+name = "vm-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Native Slint desktop UI for MirageVM (Material You 3 styling)"
+
+[dependencies]
+vm-core = { path = "../vm-core" }

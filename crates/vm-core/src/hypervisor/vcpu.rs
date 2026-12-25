@@ -7,7 +7,7 @@ use kvm_ioctls::{Kvm, VcpuExit};
 use vm_memory::{Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
 
 use crate::console::ConsoleChannel;
-use crate::error::{MirageError, Result};
+use crate::error::{Result, VmError};
 use crate::hypervisor::x86_16bit::{
     build_serial_hello_payload, COM1_DATA_PORT, COM1_LSR_PORT, REAL_MODE_LOAD_ADDR,
 };
@@ -107,22 +107,21 @@ pub fn run_kvm_guest(
         ),
     );
 
-    let kvm = Kvm::new().map_err(|e| MirageError::KvmUnavailable(e.to_string()))?;
+    let kvm = Kvm::new().map_err(|e| VmError::KvmUnavailable(e.to_string()))?;
     let vm_fd = kvm
         .create_vm()
-        .map_err(|e| MirageError::Hypervisor(format!("KVM_CREATE_VM failed: {e}")))?;
+        .map_err(|e| VmError::Hypervisor(format!("KVM_CREATE_VM failed: {e}")))?;
 
-    // Allocate guest physical RAM via vm-memory (minimum 1 MB for real-mode test).
     let mem_bytes = (config.memory_mb.max(1))
         .checked_mul(1024 * 1024)
-        .ok_or_else(|| MirageError::InvalidConfig("memory_mb overflow".into()))?;
+        .ok_or_else(|| VmError::InvalidConfig("memory_mb overflow".into()))?;
 
     let guest_mem = GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), mem_bytes as usize)])
-        .map_err(|e| MirageError::Hypervisor(format!("Failed to mmap guest memory: {e}")))?;
+        .map_err(|e| VmError::Hypervisor(format!("Failed to mmap guest memory: {e}")))?;
 
     let host_addr = guest_mem
         .get_host_address(GuestAddress(0))
-        .map_err(|e| MirageError::Hypervisor(format!("Failed to get host address: {e}")))?;
+        .map_err(|e| VmError::Hypervisor(format!("Failed to get host address: {e}")))?;
 
     let mem_region = kvm_userspace_memory_region {
         slot: 0,
@@ -136,26 +135,25 @@ pub fn run_kvm_guest(
     unsafe {
         vm_fd
             .set_user_memory_region(mem_region)
-            .map_err(|e| MirageError::Hypervisor(format!("KVM_SET_USER_MEMORY_REGION failed: {e}")))?;
+            .map_err(|e| VmError::Hypervisor(format!("KVM_SET_USER_MEMORY_REGION failed: {e}")))?;
     }
 
-    // Track minimal resident pages touched for the MVP payload (at least 1 MB reported).
-    stats.estimated_memory_used_mb.store(1.min(config.memory_mb.max(1)), Ordering::Relaxed);
+    stats
+        .estimated_memory_used_mb
+        .store(1.min(config.memory_mb.max(1)), Ordering::Relaxed);
 
-    // Load 16-bit x86 real-mode payload at 0x1000.
     let payload = build_serial_hello_payload(&config.name, config.vcpu_count, config.memory_mb);
     guest_mem
         .write_slice(&payload, GuestAddress(REAL_MODE_LOAD_ADDR))
-        .map_err(|e| MirageError::Hypervisor(format!("Failed to write guest payload: {e}")))?;
+        .map_err(|e| VmError::Hypervisor(format!("Failed to write guest payload: {e}")))?;
 
-    // Create primary vCPU (vCPU 0) and configure 16-bit real-mode registers.
     let mut vcpu_fd = vm_fd
         .create_vcpu(0)
-        .map_err(|e| MirageError::Hypervisor(format!("KVM_CREATE_VCPU failed: {e}")))?;
+        .map_err(|e| VmError::Hypervisor(format!("KVM_CREATE_VCPU failed: {e}")))?;
 
     let mut sregs = vcpu_fd
         .get_sregs()
-        .map_err(|e| MirageError::Hypervisor(format!("KVM_GET_SREGS failed: {e}")))?;
+        .map_err(|e| VmError::Hypervisor(format!("KVM_GET_SREGS failed: {e}")))?;
     sregs.cs.base = 0;
     sregs.cs.selector = 0;
     sregs.ds.base = 0;
@@ -166,16 +164,16 @@ pub fn run_kvm_guest(
     sregs.ss.selector = 0;
     vcpu_fd
         .set_sregs(&sregs)
-        .map_err(|e| MirageError::Hypervisor(format!("KVM_SET_SREGS failed: {e}")))?;
+        .map_err(|e| VmError::Hypervisor(format!("KVM_SET_SREGS failed: {e}")))?;
 
     let mut regs = vcpu_fd
         .get_regs()
-        .map_err(|e| MirageError::Hypervisor(format!("KVM_GET_REGS failed: {e}")))?;
+        .map_err(|e| VmError::Hypervisor(format!("KVM_GET_REGS failed: {e}")))?;
     regs.rip = REAL_MODE_LOAD_ADDR;
-    regs.rflags = 0x2; // Reserved bit 1 set, DF=0
+    regs.rflags = 0x2;
     vcpu_fd
         .set_regs(&regs)
-        .map_err(|e| MirageError::Hypervisor(format!("KVM_SET_REGS failed: {e}")))?;
+        .map_err(|e| VmError::Hypervisor(format!("KVM_SET_REGS failed: {e}")))?;
 
     console.emit_log(
         LogLevel::Info,
@@ -194,7 +192,6 @@ pub fn run_kvm_guest(
         }
 
         if guest_halted {
-            // Keep VM alive in Running state after guest HLT so pause/stop/metrics can be exercised.
             std::thread::sleep(Duration::from_millis(50));
             continue;
         }
@@ -202,7 +199,7 @@ pub fn run_kvm_guest(
         let step_start = Instant::now();
         let exit = vcpu_fd
             .run()
-            .map_err(|e| MirageError::Hypervisor(format!("KVM_RUN failed: {e}")))?;
+            .map_err(|e| VmError::Hypervisor(format!("KVM_RUN failed: {e}")))?;
         let elapsed_ns = step_start.elapsed().as_nanos() as u64;
         stats
             .active_cpu_nanos
@@ -224,7 +221,6 @@ pub fn run_kvm_guest(
             VcpuExit::IoIn(port, data) => {
                 stats.io_exits.fetch_add(1, Ordering::Relaxed);
                 if port == COM1_LSR_PORT {
-                    // Transmitter Holding Register Empty (0x20) | Transmitter Empty (0x40)
                     for byte in data.iter_mut() {
                         *byte = 0x60;
                     }

@@ -9,7 +9,7 @@ MirageVM is a custom Linux virtual machine manager, built as a Rust Cargo worksp
 | Crate | Purpose | Owner |
 | --- | --- | --- |
 | `crates/vm-ui` | Native desktop UI: Slint, Material You 3 styling | Me (frontend) |
-| `crates/vm-core` | QEMU/QMP backend and disk management | Teammate (backend) |
+| `crates/vm-core` | KVM hypervisor backend (`kvm-ioctls`, `vm-memory`), disk management & monitoring | Teammate (backend) |
 
 ## Scope & Ownership
 
@@ -24,9 +24,9 @@ MirageVM is a custom Linux virtual machine manager, built as a Rust Cargo worksp
 ## Code Style & Architecture
 
 - Write clean, idiomatic Rust and follow standard Slint UI patterns.
-- Keep UI logic decoupled from QEMU/QMP internals.
-- Communicate with the backend only through the defined `vm-core` interface.
-  Never spawn QEMU, open QMP sockets, or manage disk images from `vm-ui`.
+- Keep UI logic decoupled from KVM/hypervisor internals.
+- Communicate with the backend only through the defined `vm-core` interface (see `API_SPEC.md`).
+  Never open `/dev/kvm` or manage disk images directly from `vm-ui`.
 - Do not add dependencies or heavy crates without asking first.
 
 ## Git & Versioning

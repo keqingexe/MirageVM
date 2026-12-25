@@ -9,7 +9,7 @@ use std::time::Instant;
 use chrono::{DateTime, Utc};
 
 use crate::console::ConsoleChannel;
-use crate::error::{MirageError, Result};
+use crate::error::{Result, VmError};
 use crate::hypervisor::vcpu::{run_kvm_guest, VcpuControl, VmRuntimeStats};
 use crate::models::{LogLevel, VmConfig, VmMetrics, VmState};
 
@@ -48,7 +48,7 @@ impl VmInstance {
                     thread_control.set_error(msg);
                 }
             })
-            .map_err(|e| MirageError::Hypervisor(format!("Failed to spawn vCPU thread: {e}")))?;
+            .map_err(|e| VmError::Hypervisor(format!("Failed to spawn vCPU thread: {e}")))?;
 
         Ok(Self {
             config,
@@ -77,11 +77,10 @@ impl VmInstance {
         self.started_at
     }
 
-    /// Requests the vCPU worker to pause execution.
     pub fn pause(&self) -> Result<()> {
         let current = self.state();
         if current != VmState::Running {
-            return Err(MirageError::InvalidState {
+            return Err(VmError::InvalidState {
                 vm_id: self.config.id,
                 action: "pause",
                 current_state: current.to_string(),
@@ -94,11 +93,10 @@ impl VmInstance {
         Ok(())
     }
 
-    /// Resumes a paused vCPU worker.
     pub fn resume(&self) -> Result<()> {
         let current = self.state();
         if current != VmState::Paused {
-            return Err(MirageError::InvalidState {
+            return Err(VmError::InvalidState {
                 vm_id: self.config.id,
                 action: "resume",
                 current_state: current.to_string(),
@@ -111,7 +109,6 @@ impl VmInstance {
         Ok(())
     }
 
-    /// Signals the vCPU worker to stop and joins its OS thread.
     pub fn stop(&mut self) {
         self.control.pause_requested.store(false, Ordering::Release);
         self.control.stop_requested.store(true, Ordering::Release);
@@ -121,7 +118,6 @@ impl VmInstance {
         }
     }
 
-    /// Computes a live [`VmMetrics`] snapshot for this running/paused instance.
     pub fn metrics(&self) -> VmMetrics {
         let state = self.state();
         let uptime_secs = self.started_instant.elapsed().as_secs();

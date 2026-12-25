@@ -1,2 +1,22 @@
-backend/target/
-backend/target/
+# Rust / Cargo build outputs
+target/
+**/*.rs.bk
+
+# VM disk images & ISOs (never commit large binaries)
+*.raw
+*.qcow2
+*.img
+*.iso
+
+# Local environment & runtime data
+.env
+.env.local
+.env.*.local
+
+# OS & IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo

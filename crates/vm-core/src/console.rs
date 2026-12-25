@@ -1,35 +1,34 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Mutex;
 
 use chrono::Utc;
-use tokio::sync::broadcast;
 use uuid::Uuid;
 
 use crate::models::{ConsoleEvent, ConsoleStreamKind, LogLevel};
 
 const DEFAULT_RING_CAPACITY: usize = 2048;
-const BROADCAST_CAPACITY: usize = 512;
 
-/// Per-VM console & system log multiplexer.
+/// Per-VM serial console (`0x3f8`) & system log multiplexer designed for native Rust / Slint UIs.
 ///
-/// Retains the most recent [`DEFAULT_RING_CAPACITY`] events in memory for HTTP polling
-/// and broadcasts live events over a Tokio channel for WebSocket / Tauri event streaming.
+/// - Use [`ConsoleChannel::history`] for `slint::Timer` polling.
+/// - Use [`ConsoleChannel::subscribe`] to receive live [`ConsoleEvent`]s on a background thread
+///   and push them to the UI via `slint::invoke_from_event_loop`.
 pub struct ConsoleChannel {
     vm_id: Uuid,
     seq: AtomicU64,
     ring: Mutex<VecDeque<ConsoleEvent>>,
-    tx: broadcast::Sender<ConsoleEvent>,
+    subscribers: Mutex<Vec<Sender<ConsoleEvent>>>,
 }
 
 impl ConsoleChannel {
     pub fn new(vm_id: Uuid) -> Self {
-        let (tx, _) = broadcast::channel(BROADCAST_CAPACITY);
         Self {
             vm_id,
             seq: AtomicU64::new(0),
             ring: Mutex::new(VecDeque::with_capacity(DEFAULT_RING_CAPACITY)),
-            tx,
+            subscribers: Mutex::new(Vec::new()),
         }
     }
 
@@ -56,9 +55,15 @@ impl ConsoleChannel {
             .collect()
     }
 
-    /// Subscribes to live [`ConsoleEvent`] updates.
-    pub fn subscribe(&self) -> broadcast::Receiver<ConsoleEvent> {
-        self.tx.subscribe()
+    /// Subscribes to live [`ConsoleEvent`] updates over a standard library `mpsc::Receiver`.
+    /// Dropping the returned receiver automatically unsubscribes on the next emitted event.
+    pub fn subscribe(&self) -> Receiver<ConsoleEvent> {
+        let (tx, rx) = mpsc::channel();
+        self.subscribers
+            .lock()
+            .expect("ConsoleChannel subscribers poisoned")
+            .push(tx);
+        rx
     }
 
     /// Clears buffered console history.
@@ -91,8 +96,12 @@ impl ConsoleChannel {
             ring.push_back(event.clone());
         }
 
-        // Ignore error when there are no active subscribers.
-        let _ = self.tx.send(event.clone());
+        let mut subs = self
+            .subscribers
+            .lock()
+            .expect("ConsoleChannel subscribers poisoned");
+        subs.retain(|tx| tx.send(event.clone()).is_ok());
+
         event
     }
 }

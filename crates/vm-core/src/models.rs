@@ -38,7 +38,7 @@ pub struct VmConfig {
     pub updated_at: DateTime<Utc>,
 }
 
-/// Payload for creating a new virtual machine.
+/// Input parameters for creating a new virtual machine.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateVmRequest {
     pub name: String,
@@ -49,7 +49,7 @@ pub struct CreateVmRequest {
     pub iso_path: Option<String>,
 }
 
-/// Payload for updating an existing stopped virtual machine's configuration.
+/// Input parameters for updating an existing stopped virtual machine.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UpdateVmRequest {
     #[serde(default)]
@@ -64,7 +64,7 @@ pub struct UpdateVmRequest {
     pub iso_path: Option<String>,
 }
 
-/// Combined VM configuration and live runtime state returned by list/get endpoints.
+/// Combined VM configuration and live runtime state for UI lists and detail views.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VmSummary {
     pub config: VmConfig,

@@ -73,7 +73,6 @@ fn disk_space_for(target: &Path) -> (u64, u64) {
     let disks = Disks::new_with_refreshed_list();
     let canonical = target.canonicalize().unwrap_or_else(|_| target.to_path_buf());
 
-    // Pick the disk with the longest matching mount point prefix.
     let best = disks
         .list()
         .iter()

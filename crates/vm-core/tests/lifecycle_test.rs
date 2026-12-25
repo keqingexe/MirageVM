@@ -39,7 +39,6 @@ fn crud_and_persistence_roundtrip() {
         .unwrap();
     assert_eq!(updated.config.memory_mb, 512);
 
-    // Reload from disk to verify JSON persistence.
     drop(manager);
     let reloaded = VmManager::new(Some(dir.clone())).unwrap();
     let fetched = reloaded.get_vm(created.config.id).unwrap();
@@ -64,7 +63,7 @@ fn host_resources_snapshot_works() {
 }
 
 #[test]
-fn kvm_16bit_serial_boot_and_lifecycle() {
+fn kvm_16bit_serial_boot_and_mpsc_subscription() {
     let dir = temp_data_dir();
     let manager = VmManager::new(Some(dir.clone())).unwrap();
 
@@ -80,7 +79,7 @@ fn kvm_16bit_serial_boot_and_lifecycle() {
 
     let vm = manager
         .create_vm(CreateVmRequest {
-            name: "KVM-Serial-MVP".into(),
+            name: "KVM-Slint-MVP".into(),
             vcpu_count: 1,
             memory_mb: 32,
             disk_size_gb: 1,
@@ -88,23 +87,28 @@ fn kvm_16bit_serial_boot_and_lifecycle() {
         })
         .unwrap();
 
+    let rx = manager.subscribe_console(vm.config.id).unwrap();
+
     let started = manager.start_vm(vm.config.id).unwrap();
     assert_eq!(started.state, VmState::Running);
 
-    // Wait briefly for the 16-bit guest payload to emit COM1 (0x3f8) output and execute HLT.
+    // Collect live serial output via mpsc::Receiver (same path Slint UI uses).
     let mut serial_output = String::new();
-    for _ in 0..40 {
-        std::thread::sleep(Duration::from_millis(25));
-        let events = manager
-            .get_console_events(vm.config.id, None, None)
-            .unwrap();
-        serial_output = events
-            .iter()
-            .filter(|e| e.kind == ConsoleStreamKind::Serial)
-            .map(|e| e.data.as_str())
-            .collect();
-        if serial_output.contains("entering HLT") {
-            break;
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while std::time::Instant::now() < deadline {
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(ev) if ev.kind == ConsoleStreamKind::Serial => {
+                serial_output.push_str(&ev.data);
+                if serial_output.contains("entering HLT") {
+                    break;
+                }
+            }
+            Ok(_) => {}
+            Err(_) => {
+                if serial_output.contains("entering HLT") {
+                    break;
+                }
+            }
         }
     }
 

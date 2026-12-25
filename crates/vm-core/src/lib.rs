@@ -1,11 +1,13 @@
 //! # `vm-core` — MirageVM KVM Hypervisor & VM Management Engine
 //!
-//! Provides:
-//! - VM configuration CRUD & atomic JSON persistence ([`VmStore`], [`VmManager`])
-//! - `/dev/kvm` hardware & permission checks ([`check_kvm_status`])
-//! - KVM vCPU execution engine with 16-bit x86 real-mode test payload and COM1 (`0x3f8`) capture
-//! - Host & per-VM resource monitoring ([`HostMonitor`], [`VmMetrics`])
-//! - Per-VM serial console & system log ring buffer + live broadcast stream ([`ConsoleChannel`])
+//! Direct-link Rust backend designed for the native Slint desktop UI (`crates/vm-ui`).
+//!
+//! Shared workspace contract types:
+//! - [`VmManager`] — thread-safe coordinator (`Arc<VmManager>`)
+//! - [`VmConfig`], [`CreateVmRequest`], [`UpdateVmRequest`], [`VmSummary`], [`VmState`]
+//! - [`VmError`], [`ErrorDetail`], [`Result`]
+//! - [`KvmStatus`], [`HostResources`], [`VmMetrics`]
+//! - [`ConsoleChannel`], [`ConsoleEvent`], [`ConsoleStreamKind`], [`LogLevel`]
 
 pub mod console;
 pub mod error;
@@ -17,7 +19,7 @@ pub mod monitor;
 pub mod storage;
 
 pub use console::ConsoleChannel;
-pub use error::{ErrorDetail, MirageError, Result};
+pub use error::{ErrorDetail, Result, VmError};
 pub use kvm_check::check_kvm_status;
 pub use manager::VmManager;
 pub use models::{

@@ -2,9 +2,9 @@ use serde::Serialize;
 use thiserror::Error;
 use uuid::Uuid;
 
-/// Unified error type for all `vm-core` operations.
+/// Unified shared error contract for all `vm-core` operations.
 #[derive(Debug, Error)]
-pub enum MirageError {
+pub enum VmError {
     #[error("VM not found: {0}")]
     VmNotFound(Uuid),
 
@@ -37,15 +37,15 @@ pub enum MirageError {
     Serialization(#[from] serde_json::Error),
 }
 
-/// Machine-readable error payload returned to frontends (HTTP & Tauri IPC).
+/// Stable error code + human-readable message for UI dialogs/toasts.
 #[derive(Debug, Clone, Serialize)]
 pub struct ErrorDetail {
     pub code: &'static str,
     pub message: String,
 }
 
-impl MirageError {
-    /// Returns a stable machine-readable error code for frontend branching.
+impl VmError {
+    /// Returns a stable machine-readable error code for UI branching.
     pub fn code(&self) -> &'static str {
         match self {
             Self::VmNotFound(_) => "VM_NOT_FOUND",
@@ -60,7 +60,7 @@ impl MirageError {
         }
     }
 
-    /// Converts this error into a serializable [`ErrorDetail`].
+    /// Converts this error into a display-friendly [`ErrorDetail`].
     pub fn to_detail(&self) -> ErrorDetail {
         ErrorDetail {
             code: self.code(),
@@ -69,4 +69,4 @@ impl MirageError {
     }
 }
 
-pub type Result<T> = std::result::Result<T, MirageError>;
+pub type Result<T> = std::result::Result<T, VmError>;
