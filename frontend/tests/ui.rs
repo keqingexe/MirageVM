@@ -1,17 +1,20 @@
 //! Drives the real window with key presses, without a display server.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{
     Key, Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent,
 };
-use slint::{Color, ComponentHandle, LogicalPosition, PhysicalSize, Rgb8Pixel, SharedString};
+use slint::{
+    Color, ComponentHandle, LogicalPosition, Model, PhysicalSize, Rgb8Pixel, SharedString,
+};
 use vm_ui::backend::{Handler, Request};
 use vm_ui::host::Host;
 use vm_ui::new_vm::NewVm;
-use vm_ui::{AppWindow, Dialog, Theme, VmStatus, VmView, build_on, show_vms, theme};
+use vm_ui::{AppWindow, Dialog, Feed, Theme, VmStatus, VmView, build_on, show_vms, theme};
 
 const SIZE: PhysicalSize = PhysicalSize {
     width: 1180,
@@ -22,17 +25,58 @@ const HOST: Host = Host {
     memory_mib: 8192,
 };
 
-struct Headless(Rc<MinimalSoftwareWindow>);
+/// More than the longest animation in `ui/theme.slint`, in milliseconds.
+const SETTLED: u64 = 300;
+
+struct Headless {
+    window: Rc<MinimalSoftwareWindow>,
+    clock: Rc<Cell<Duration>>,
+}
 
 impl Platform for Headless {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
-        Ok(self.0.clone())
+        Ok(self.window.clone())
+    }
+
+    /// Time only passes when a test says so, which makes animations reproducible.
+    fn duration_since_start(&self) -> Duration {
+        self.clock.get()
+    }
+}
+
+/// What the window looked like at one moment.
+struct Frame(Vec<Rgb8Pixel>);
+
+impl Frame {
+    /// The colours in one row of pixels.
+    fn row(&self, y: usize, xs: std::ops::Range<usize>) -> &[Rgb8Pixel] {
+        let start = y * SIZE.width as usize;
+        &self.0[start + xs.start..start + xs.end]
+    }
+
+    /// From 0 to 255. The colours looked at are greys, so one channel tells enough.
+    fn brightness(&self, x: usize, y: usize) -> u8 {
+        self.row(y, x..x + 1)[0].g
+    }
+
+    /// How bright the VM's name above its details is.
+    fn headline(&self) -> u8 {
+        let pixels = (100..140).flat_map(|y| self.row(y, 304..600));
+        pixels.map(|pixel| pixel.g).max().unwrap()
+    }
+
+    /// How many pixels wide the filled part of the processor meter is.
+    fn meter(&self, fill: Color) -> usize {
+        let filled = |p: &&Rgb8Pixel| (p.r, p.g, p.b) == (fill.red(), fill.green(), fill.blue());
+        let widths = (150..330).map(|y| self.row(y, 304..720).iter().filter(filled).count());
+        widths.max().unwrap()
     }
 }
 
 struct App {
     ui: AppWindow,
     window: Rc<MinimalSoftwareWindow>,
+    clock: Rc<Cell<Duration>>,
     requests: Rc<RefCell<Vec<Request>>>,
 }
 
@@ -40,7 +84,12 @@ impl App {
     /// Every test runs on its own thread, and Slint's platform is per thread.
     fn start(connected: bool) -> Self {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-        slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+        let clock = Rc::new(Cell::new(Duration::ZERO));
+        let platform = Headless {
+            window: window.clone(),
+            clock: clock.clone(),
+        };
+        slint::platform::set_platform(Box::new(platform)).unwrap();
         let requests = Rc::new(RefCell::new(Vec::new()));
         let log = requests.clone();
         let handler: Handler = Box::new(move |_, request| log.borrow_mut().push(request));
@@ -51,6 +100,7 @@ impl App {
         let app = Self {
             ui,
             window,
+            clock,
             requests,
         };
         app.draw();
@@ -64,22 +114,37 @@ impl App {
         app
     }
 
-    /// Conditional elements such as dialogs come into being when the window is drawn.
-    fn draw(&self) {
+    /// Lets some milliseconds pass, then draws the window.
+    fn frame(&self, milliseconds: u64) -> Frame {
+        let now = self.clock.get() + Duration::from_millis(milliseconds);
+        self.clock.set(now);
         slint::platform::update_timers_and_animations();
         let mut pixels = vec![Rgb8Pixel::default(); (SIZE.width * SIZE.height) as usize];
         self.window.request_redraw();
         self.window.draw_if_needed(|renderer| {
             renderer.render(&mut pixels, SIZE.width as usize);
         });
+        Frame(pixels)
     }
 
-    fn press(&self, key: impl Into<SharedString>) {
+    /// Draws the window once every animation is over.
+    fn draw(&self) -> Frame {
+        // Dialogs come into being, and start to fade in, when the window is drawn.
+        self.frame(0);
+        self.frame(SETTLED)
+    }
+
+    /// A key press after which no time has passed yet.
+    fn tap(&self, key: impl Into<SharedString>) {
         let text = key.into();
         self.window
             .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
         self.window
             .dispatch_event(WindowEvent::KeyReleased { text });
+    }
+
+    fn press(&self, key: impl Into<SharedString>) {
+        self.tap(key);
         self.draw();
     }
 
@@ -91,22 +156,32 @@ impl App {
         text.chars().for_each(|c| self.press(c));
     }
 
+    fn point(&self, (x, y): (f32, f32)) {
+        let position = LogicalPosition::new(x, y);
+        self.window
+            .dispatch_event(WindowEvent::PointerMoved { position });
+    }
+
+    fn mouse_down(&self, (x, y): (f32, f32)) {
+        self.window.dispatch_event(WindowEvent::PointerPressed {
+            position: LogicalPosition::new(x, y),
+            button: PointerEventButton::Left,
+        });
+    }
+
+    fn mouse_up(&self, (x, y): (f32, f32)) {
+        self.window.dispatch_event(WindowEvent::PointerReleased {
+            position: LogicalPosition::new(x, y),
+            button: PointerEventButton::Left,
+        });
+    }
+
     /// Presses at `from`, moves to `to` and releases there.
     fn drag(&self, from: (f32, f32), to: (f32, f32)) {
-        let button = PointerEventButton::Left;
-        let at = |(x, y)| LogicalPosition::new(x, y);
-        self.window
-            .dispatch_event(WindowEvent::PointerMoved { position: at(from) });
-        self.window.dispatch_event(WindowEvent::PointerPressed {
-            position: at(from),
-            button,
-        });
-        self.window
-            .dispatch_event(WindowEvent::PointerMoved { position: at(to) });
-        self.window.dispatch_event(WindowEvent::PointerReleased {
-            position: at(to),
-            button,
-        });
+        self.point(from);
+        self.mouse_down(from);
+        self.point(to);
+        self.mouse_up(to);
         self.draw();
     }
 
@@ -327,6 +402,191 @@ fn works_with_the_mouse() {
     assert_eq!(app.ui.get_dialog(), Dialog::NewVm);
 }
 
+/// Checks that a value on its way from `before` to `after` is somewhere in between.
+fn assert_between(what: &str, before: u8, during: u8, after: u8) {
+    let (low, high) = (before.min(after), before.max(after));
+    assert!(
+        low < during && during < high,
+        "{what} went {before}, {during}, {after}"
+    );
+}
+
+#[test]
+fn dialogs_fade_in_and_out() {
+    let app = App::with_vms(vec![vm("a", VmStatus::Stopped)]);
+    // An empty spot in the sidebar, which the backdrop darkens.
+    let backdrop = |frame: Frame| frame.brightness(140, 700);
+    let clear = backdrop(app.draw());
+
+    for dialog in [Dialog::NewVm, Dialog::DeleteVm] {
+        app.ui.set_dialog(dialog);
+        assert_eq!(backdrop(app.frame(0)), clear);
+        let opening = backdrop(app.frame(50));
+        let open = backdrop(app.frame(SETTLED));
+        assert_between("opening", clear, opening, open);
+
+        app.tap(Key::Escape);
+        assert_eq!(app.ui.get_dialog(), Dialog::None);
+        assert_eq!(backdrop(app.frame(0)), open);
+        assert_between("closing", open, backdrop(app.frame(50)), clear);
+        assert_eq!(backdrop(app.draw()), clear);
+    }
+}
+
+#[test]
+fn a_closing_dialog_takes_no_more_input() {
+    let app = App::with_vms(vec![vm("a", VmStatus::Stopped), vm("b", VmStatus::Stopped)]);
+    app.ui.set_dialog(Dialog::DeleteVm);
+    app.draw();
+    app.tab(1);
+    app.tap(" ");
+    app.tap(" ");
+    app.frame(50);
+    app.tap(" ");
+    assert_eq!(app.take_requests(), [Request::Delete("a".into())]);
+
+    app.ui.invoke_open_new_vm();
+    app.draw();
+    app.type_text("debian");
+    app.tap(Key::Return);
+    app.tap(Key::Return);
+    app.frame(50);
+    app.tap(Key::Return);
+    assert_eq!(app.take_requests().len(), 1);
+}
+
+#[test]
+fn a_dialog_reopened_while_closing_works() {
+    let app = App::start(true);
+    app.ui.invoke_open_new_vm();
+    app.draw();
+    app.press(Key::Tab);
+    app.tap(Key::Escape);
+    app.frame(50);
+    app.ui.invoke_open_new_vm();
+    app.draw();
+    assert_eq!(app.ui.get_dialog(), Dialog::NewVm);
+    app.type_text("debian");
+    assert_eq!(app.ui.get_form().name, "debian", "the name has focus again");
+}
+
+/// The list can change while the question is on screen.
+#[test]
+fn delete_means_the_vm_that_was_asked_about() {
+    let app = App::with_vms(vec![vm("a", VmStatus::Stopped), vm("b", VmStatus::Stopped)]);
+    app.ui.set_dialog(Dialog::DeleteVm);
+    app.draw();
+    show_vms(&app.ui, vec![vm("b", VmStatus::Stopped)]);
+    app.draw();
+    app.tab(1);
+    app.press(" ");
+    assert_eq!(app.take_requests(), [Request::Delete("a".into())]);
+}
+
+#[test]
+fn details_fade_in_when_another_vm_is_selected() {
+    let app = App::with_vms(vec![vm("a", VmStatus::Stopped), vm("b", VmStatus::Stopped)]);
+    let shown = app.draw().headline();
+    app.ui.set_selected(1);
+    let start = app.frame(0).headline();
+    assert!(start < shown / 2, "starts at {start} of {shown}");
+    let during = app.frame(80).headline();
+    assert_between("fading in", start, during, app.draw().headline());
+
+    // News about the same VM doesn't make it flicker.
+    show_vms(
+        &app.ui,
+        vec![vm("a", VmStatus::Stopped), vm("b", VmStatus::Running)],
+    );
+    assert_eq!(app.frame(0).headline(), shown);
+}
+
+#[test]
+fn meters_glide_to_a_new_value() {
+    let usage = |cpu_percent| VmView {
+        usage: Feed::Live,
+        cpu_percent,
+        ..vm("a", VmStatus::Running)
+    };
+    let app = App::with_vms(vec![usage(20.0)]);
+    let fill = app.ui.global::<Theme>().get_meter();
+    let low = app.draw().meter(fill);
+    show_vms(&app.ui, vec![usage(80.0)]);
+    assert_eq!(app.frame(0).meter(fill), low);
+    let during = app.frame(60).meter(fill);
+    let high = app.draw().meter(fill);
+    assert!(low < during && during < high, "{low}, {during}, {high}");
+    assert!((high as f32 / low as f32 - 4.0).abs() < 0.2);
+}
+
+#[test]
+fn buttons_and_rows_respond_to_the_mouse() {
+    let app = App::with_vms(vec![vm("a", VmStatus::Stopped), vm("b", VmStatus::Stopped)]);
+    // Inside "New VM" and inside the second row, both clear of any text.
+    for (x, y) in [(60, 90), (250, 230)] {
+        let mouse = (x as f32, y as f32);
+        let look = |ms| app.frame(ms).brightness(x, y);
+        let rest = look(SETTLED);
+        app.point(mouse);
+        assert_eq!(look(0), rest);
+        let (during, hovered) = (look(50), look(SETTLED));
+        assert_between("hover", rest, during, hovered);
+        app.mouse_down(mouse);
+        app.frame(0);
+        let (during, pressed) = (look(50), look(SETTLED));
+        assert_between("press", hovered, during, pressed);
+        assert!(pressed > hovered && hovered > rest);
+        app.point((700.0, 40.0));
+        app.mouse_up((700.0, 40.0));
+        app.frame(0);
+        assert_eq!(look(SETTLED), rest);
+    }
+}
+
+/// A press shrinks a button, but not the area that reacts to the mouse.
+#[test]
+fn a_click_on_the_edge_of_a_button_counts() {
+    let app = App::start(true);
+    let edge = (17.0, 90.0);
+    app.point(edge);
+    app.mouse_down(edge);
+    app.draw();
+    app.mouse_up(edge);
+    app.draw();
+    assert_eq!(app.ui.get_dialog(), Dialog::NewVm);
+}
+
+/// Anything that keeps moving would redraw the window, and drain the battery, for nothing.
+#[test]
+fn nothing_moves_when_idle() {
+    let app = App::with_vms(vec![vm("a", VmStatus::Running), vm("b", VmStatus::Stopped)]);
+    let idle = |what: &str| assert!(!app.window.has_active_animations(), "{what}");
+    idle("the main window");
+    app.ui.set_selected(1);
+    app.frame(0);
+    app.frame(50);
+    assert!(app.window.has_active_animations(), "the details fade in");
+    app.draw();
+    idle("another VM");
+    app.ui.set_dialog(Dialog::DeleteVm);
+    app.draw();
+    idle("a dialog");
+    app.press(Key::Escape);
+    app.draw();
+    idle("a closed dialog");
+}
+
+/// Rows that stay in place can animate a change, and keep reacting to the mouse during it.
+#[test]
+fn updating_vms_keeps_their_rows() {
+    let list = |status| vec![vm("a", status), vm("b", VmStatus::Stopped)];
+    let app = App::with_vms(list(VmStatus::Stopped));
+    let rows = app.ui.get_vms();
+    show_vms(&app.ui, list(VmStatus::Running));
+    assert!(app.ui.get_vms() == rows);
+    assert_eq!(rows.row_data(0).unwrap().status, VmStatus::Running);
+}
+
 /// WCAG 2 contrast ratio.
 fn contrast(a: Color, b: Color) -> f32 {
     let (a, b) = (theme::luminance(a) + 0.05, theme::luminance(b) + 0.05);
@@ -382,7 +642,8 @@ fn assert_wcag_aa(t: &Theme, scheme: &str) {
     ];
     for (name, tint) in statuses {
         let row = [t.get_surface_sidebar(), t.get_surface_overlay()];
-        for back in row.into_iter().chain([t.get_surface_selected()]) {
+        let active = [t.get_surface_interactive(), t.get_surface_selected()];
+        for back in row.into_iter().chain(active) {
             text(&format!("{name} in the list"), tint, back);
         }
         let pill = over(tint, STATUS_TINT, t.get_surface_base());
@@ -402,7 +663,7 @@ fn assert_wcag_aa(t: &Theme, scheme: &str) {
     button("danger-filled", t.get_on_danger(), t.get_danger());
     text("error", t.get_danger(), t.get_surface_overlay());
     let stepper = over(t.get_text(), 0.2, t.get_surface_base());
-    text("pressed stepper", t.get_text_muted(), stepper);
+    text("pressed stepper", t.get_text(), stepper);
 
     for meter in [t.get_meter(), t.get_meter_paused(), t.get_meter_critical()] {
         shape("meter", meter, t.get_surface_interactive());

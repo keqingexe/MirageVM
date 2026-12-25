@@ -28,7 +28,7 @@ export component NewVmDialog inherits ModalPanel {
         }
     }
 
-    init => { name.focus(); }
+    opened => { name.focus(); }
 
     if !root.connected: Rectangle {
         border-radius: Theme.radius-field;
@@ -187,7 +187,7 @@ export component DeleteDialog inherits ModalPanel {
     title: "Delete this virtual machine?";
     panel-width: 440px;
 
-    init => { cancel.focus(); }
+    opened => { cancel.focus(); }
 
     Text {
         text: "“" + root.vm-name + "” will be removed from MirageVM. This can't be undone.";

@@ -26,6 +26,7 @@ export global Theme {
 
     // The rest means the same on every desktop, so it doesn't follow the accent.
     out property <color> scrim: #060606c0;
+    out property <color> shadow: #000000a0;
 
     out property <color> text: #e8e8e8;
     out property <color> text-muted: #b0b0b0;
@@ -51,4 +52,20 @@ export global Theme {
 
     // The desktop's monospace font. Set once at startup from Rust.
     in property <string> mono-family: "DejaVu Sans Mono";
+}
+
+// How things move. Every animation follows something the user did or a value that changed, and
+// ends: nothing loops, so an idle window doesn't redraw.
+export global Motion {
+    // Hover, press and the slider.
+    out property <duration> quick: 120ms;
+    // Letting go of a button, selection, status, and dialogs on their way out.
+    out property <duration> standard: 180ms;
+    // Dialogs on their way in, the details of another VM, and meters.
+    out property <duration> slow: 220ms;
+
+    // For changes in place.
+    out property <easing> ease: ease-out;
+    // For things that arrive: off quickly, with a longer landing.
+    out property <easing> arrive: cubic-bezier(0.2, 0.7, 0.2, 1);
 }

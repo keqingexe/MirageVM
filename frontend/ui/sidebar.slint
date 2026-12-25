@@ -1,5 +1,5 @@
 import { ListView } from "std-widgets.slint";
-import { Theme } from "theme.slint";
+import { Motion, Theme } from "theme.slint";
 import { Status, VmStatus, VmView } from "types.slint";
 import { Button, ButtonKind, Icon, Modal, ScrollThumb } from "widgets.slint";
 
@@ -19,6 +19,7 @@ export component StatusDot inherits Rectangle {
     background: root.status == VmStatus.stopped ? transparent : root.tint;
     border-width: 1.5px;
     border-color: root.tint;
+    animate background, border-color { duration: Motion.standard; easing: Motion.ease; }
 }
 
 component VmRow inherits Rectangle {
@@ -45,11 +46,23 @@ component VmRow inherits Rectangle {
         height: parent.height - 4px;
         border-radius: Theme.radius-card;
         background: root.selected ? Theme.surface-selected
+            : touch.pressed ? Theme.surface-interactive
             : touch.has-hover ? Theme.surface-overlay
             : transparent;
-        border-width: root.show-focus ? 2px : 0px;
-        border-color: Theme.accent-primary;
-        animate background { duration: 150ms; }
+        border-width: root.show-focus ? 2px : 1px;
+        border-color: root.show-focus ? Theme.accent-primary
+            : root.selected ? Theme.border-strong.with-alpha(0.5)
+            : touch.has-hover ? Theme.border-subtle
+            : transparent;
+        transform-scale: touch.pressed ? 0.98 : 1;
+        animate background, border-color {
+            duration: root.selected ? Motion.standard : Motion.quick;
+            easing: Motion.ease;
+        }
+        animate transform-scale {
+            duration: touch.pressed ? Motion.quick : Motion.standard;
+            easing: Motion.ease;
+        }
 
         HorizontalLayout {
             padding-left: 12px;
@@ -63,9 +76,11 @@ component VmRow inherits Rectangle {
                     height: 36px;
                     border-radius: 12px;
                     background: StatusColor.tint(root.vm.status).with-alpha(0.14);
+                    animate background { duration: Motion.standard; easing: Motion.ease; }
                     Icon {
                         source: @image-url("icons/monitor.svg");
                         colorize: StatusColor.tint(root.vm.status);
+                        animate colorize { duration: Motion.standard; easing: Motion.ease; }
                     }
                 }
             }
@@ -91,6 +106,7 @@ component VmRow inherits Rectangle {
                     Text {
                         text: Status.label(root.vm.status);
                         color: StatusColor.tint(root.vm.status);
+                        animate color { duration: Motion.standard; easing: Motion.ease; }
                         font-size: Theme.caption;
                         font-weight: 500;
                         accessible-role: none;

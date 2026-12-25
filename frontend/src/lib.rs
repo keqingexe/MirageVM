@@ -79,6 +79,9 @@ pub fn build_on(host: Host, handler: Option<Handler>) -> Result<AppWindow, Platf
 
 /// Replaces the VM list, keeping the same VM selected if it's still there.
 pub fn show_vms(ui: &AppWindow, vms: Vec<VmView>) {
+    if update_in_place(&ui.get_vms(), &vms) {
+        return;
+    }
     let old_index = ui.get_selected();
     let selected = usize::try_from(old_index)
         .ok()
@@ -88,6 +91,21 @@ pub fn show_vms(ui: &AppWindow, vms: Vec<VmView>) {
         .unwrap_or_else(|| (old_index.max(0) as usize).min(vms.len().saturating_sub(1)));
     ui.set_vms(ModelRc::new(VecModel::from(vms)));
     ui.set_selected(selected as i32);
+}
+
+/// Updates the rows that differ, if these are the same VMs in the same order. A row that stays can
+/// animate the change, while a new list would start out in its final state.
+fn update_in_place(shown: &ModelRc<VmView>, vms: &[VmView]) -> bool {
+    let same_vms =
+        shown.row_count() == vms.len() && shown.iter().zip(vms).all(|(old, new)| old.id == new.id);
+    if same_vms {
+        for (index, vm) in vms.iter().enumerate() {
+            if shown.row_data(index).as_ref() != Some(vm) {
+                shown.set_row_data(index, vm.clone());
+            }
+        }
+    }
+    same_vms
 }
 
 /// Asks for an ISO through the desktop's own file dialog and puts the path into the form.

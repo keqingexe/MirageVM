@@ -1,6 +1,6 @@
 // Reusable controls. Nothing here knows about virtual machines.
 
-import { Theme } from "theme.slint";
+import { Motion, Theme } from "theme.slint";
 
 export global Modal {
     // While a dialog is open, controls outside it drop out of keyboard navigation.
@@ -100,18 +100,9 @@ export component Button inherits Rectangle {
         : root.kind == ButtonKind.danger-filled ? Theme.on-danger
         : Theme.text;
 
-    height: 44px;
-    border-radius: self.height / 2;
-    border-width: root.kind == ButtonKind.danger ? 1px : 0px;
-    border-color: root.enabled ? Theme.danger.with-alpha(0.4) : Theme.border-subtle;
-    background: root.kind == ButtonKind.text || root.kind == ButtonKind.danger ? transparent
-        : !root.enabled ? Theme.text.with-alpha(0.07)
-        : root.kind == ButtonKind.filled ? Theme.accent-primary
-        : root.kind == ButtonKind.accent ? Theme.accent-container
-        : root.kind == ButtonKind.danger-filled ? Theme.danger
-        : Theme.surface-interactive;
-    animate background { duration: 150ms; }
+    animate content { duration: Motion.standard; easing: Motion.ease; }
 
+    height: 44px;
     accessible-role: button;
     accessible-label: root.text;
     accessible-enabled: root.enabled;
@@ -122,46 +113,67 @@ export component Button inherits Rectangle {
     }
     forward-focus: press;
 
-    // Hover and press tint.
-    Rectangle {
-        border-radius: root.border-radius;
-        background: root.content;
-        opacity: !root.enabled ? 0 : press.pressed ? 0.16 : press.has-hover ? 0.08 : 0;
-        animate opacity { duration: 120ms; }
-    }
+    // Everything that's drawn. It gives way under a press, while `press` keeps its size, so that a
+    // click on the very edge still counts.
+    face := Rectangle {
+        border-radius: self.height / 2;
+        border-width: root.kind == ButtonKind.danger ? 1px : 0px;
+        border-color: !root.enabled ? Theme.border-subtle
+            : Theme.danger.with-alpha(press.has-hover || press.pressed ? 0.8 : 0.4);
+        background: root.kind == ButtonKind.text || root.kind == ButtonKind.danger ? transparent
+            : !root.enabled ? Theme.text.with-alpha(0.07)
+            : root.kind == ButtonKind.filled ? Theme.accent-primary
+            : root.kind == ButtonKind.accent ? Theme.accent-container
+            : root.kind == ButtonKind.danger-filled ? Theme.danger
+            : Theme.surface-interactive;
+        transform-scale: root.enabled && press.pressed ? 0.96 : 1;
+        animate background, border-color { duration: Motion.standard; easing: Motion.ease; }
+        animate transform-scale {
+            duration: press.pressed ? Motion.quick : Motion.standard;
+            easing: Motion.ease;
+        }
 
-    HorizontalLayout {
-        padding-left: root.has-icon ? 16px : 22px;
-        padding-right: 22px;
-        spacing: 8px;
-        alignment: center;
+        // Hover and press tint: raised things are lighter.
+        Rectangle {
+            border-radius: face.border-radius;
+            background: root.content;
+            opacity: !root.enabled ? 0 : press.pressed ? 0.16 : press.has-hover ? 0.1 : 0;
+            animate opacity { duration: Motion.quick; easing: Motion.ease; }
+        }
 
-        if root.has-icon: VerticalLayout {
+        HorizontalLayout {
+            padding-left: root.has-icon ? 16px : 22px;
+            padding-right: 22px;
+            spacing: 8px;
             alignment: center;
-            Icon {
-                size: root.icon-size;
-                source: root.icon;
-                colorize: root.content;
+
+            if root.has-icon: VerticalLayout {
+                alignment: center;
+                Icon {
+                    size: root.icon-size;
+                    source: root.icon;
+                    colorize: root.content;
+                }
+            }
+            Text {
+                text: root.text;
+                color: root.content;
+                font-size: Theme.body;
+                font-weight: 600;
+                vertical-alignment: center;
+                accessible-role: none;
             }
         }
-        Text {
-            text: root.text;
-            color: root.content;
-            font-size: Theme.body;
-            font-weight: 600;
-            vertical-alignment: center;
-            accessible-role: none;
+
+        FocusRing {
+            shown: press.show-focus;
+            radius: face.border-radius;
         }
     }
 
     press := Pressable {
         width: 100%;
         height: 100%;
-    }
-
-    FocusRing {
-        shown: press.show-focus;
-        radius: root.border-radius;
     }
 }
 
@@ -175,8 +187,6 @@ export component IconButton inherits Rectangle {
 
     width: 32px;
     height: 32px;
-    border-radius: 10px;
-    background: press.pressed ? Theme.text.with-alpha(0.2) : press.has-hover ? Theme.surface-interactive : transparent;
     accessible-role: button;
     accessible-label: root.label;
     accessible-enabled: root.enabled;
@@ -186,18 +196,35 @@ export component IconButton inherits Rectangle {
         }
     }
 
-    Icon {
-        size: 18px;
-        source: root.icon;
-        colorize: root.enabled ? Theme.text-muted : Theme.border-strong;
+    // Gives way under a press, like the face of a `Button`.
+    face := Rectangle {
+        border-radius: 10px;
+        background: press.pressed ? Theme.text.with-alpha(0.2)
+            : press.has-hover ? Theme.surface-interactive
+            : transparent;
+        transform-scale: root.enabled && press.pressed ? 0.88 : 1;
+        animate background { duration: Motion.quick; easing: Motion.ease; }
+        animate transform-scale {
+            duration: press.pressed ? Motion.quick : Motion.standard;
+            easing: Motion.ease;
+        }
+
+        Icon {
+            size: 18px;
+            source: root.icon;
+            colorize: !root.enabled ? Theme.border-strong
+                : press.has-hover || press.pressed ? Theme.text
+                : Theme.text-muted;
+            animate colorize { duration: Motion.quick; easing: Motion.ease; }
+        }
+        FocusRing {
+            shown: press.show-focus;
+            radius: face.border-radius;
+        }
     }
     press := Pressable {
         width: 100%;
         height: 100%;
-    }
-    FocusRing {
-        shown: press.show-focus;
-        radius: root.border-radius;
     }
 }
 
@@ -247,6 +274,7 @@ export component InputBox inherits Rectangle {
     border-color: root.error != "" ? Theme.danger
         : input.has-focus ? Theme.accent-primary
         : Theme.border-strong;
+    animate border-color { duration: Motion.quick; easing: Motion.ease; }
 
     TouchArea {
         mouse-cursor: MouseCursor.text;
@@ -364,6 +392,9 @@ export component Slider {
     private property <length> thumb: 20px;
     private property <float> fraction: root.maximum <= root.minimum ? 0
         : clamp((root.value - root.minimum) / (root.maximum - root.minimum), 0, 1);
+    // Where the knob is drawn. It glides to a new value, but sticks to the mouse during a drag.
+    private property <float> position: root.fraction;
+    animate position { duration: touch.dragging ? 0ms : Motion.quick; easing: Motion.ease; }
 
     height: 28px;
     accessible-role: slider;
@@ -392,13 +423,13 @@ export component Slider {
         background: Theme.surface-interactive;
         Rectangle {
             x: 0;
-            width: root.thumb / 2 + root.fraction * (parent.width - root.thumb);
+            width: root.thumb / 2 + root.position * (parent.width - root.thumb);
             border-radius: 3px;
             background: Theme.accent-primary;
         }
     }
     knob := Rectangle {
-        x: root.fraction * (parent.width - root.thumb);
+        x: root.position * (parent.width - root.thumb);
         width: root.thumb;
         height: root.thumb;
         border-radius: root.thumb / 2;
@@ -406,6 +437,8 @@ export component Slider {
         // A gap in the track around the knob.
         border-width: 3px;
         border-color: Theme.surface-overlay;
+        transform-scale: touch.pressed ? 1.25 : touch.has-hover ? 1.12 : 1;
+        animate transform-scale { duration: Motion.quick; easing: Motion.ease; }
         FocusRing {
             shown: scope.has-focus;
             radius: root.thumb / 2;
@@ -434,13 +467,17 @@ export component Slider {
             reject
         }
         touch := TouchArea {
+            property <bool> dragging: false;
             mouse-cursor: MouseCursor.pointer;
             changed pressed => {
                 if self.pressed {
                     root.move-to-x(self.mouse-x);
+                } else {
+                    self.dragging = false;
                 }
             }
             moved => {
+                self.dragging = true;
                 root.move-to-x(self.mouse-x);
             }
         }
@@ -452,6 +489,9 @@ export component Meter inherits Rectangle {
     // 0 to 1.
     in property <float> value;
     in property <color> tint: Theme.meter;
+    // Animated instead of the width, so that the fill doesn't lag behind when the window resizes.
+    private property <float> filled: clamp(root.value, 0, 1);
+    animate filled { duration: Motion.slow; easing: Motion.ease; }
 
     height: 8px;
     border-radius: 4px;
@@ -463,10 +503,10 @@ export component Meter inherits Rectangle {
 
     Rectangle {
         x: 0;
-        width: parent.width * clamp(root.value, 0, 1);
+        width: parent.width * root.filled;
         border-radius: 4px;
         background: root.tint;
-        animate width { duration: 400ms; easing: ease-out; }
+        animate background { duration: Motion.slow; easing: Motion.ease; }
     }
 }
 
@@ -488,7 +528,7 @@ export component ScrollThumb {
         y: root.overflow <= 0px ? 0px : (root.height - self.height) * clamp(-root.content-y / root.overflow, 0, 1);
         border-radius: self.width / 2;
         background: touch.has-hover || touch.pressed ? Theme.text-dim : Theme.border-strong;
-        animate width, background { duration: 120ms; }
+        animate width, background { duration: Motion.quick; easing: Motion.ease; }
     }
     touch := TouchArea {
         property <length> grab-y;
@@ -510,19 +550,55 @@ export component ScrollThumb {
 }
 
 // A dialog on a dimmed backdrop. The children are stacked vertically inside the panel.
+//
+// It fades in when it's created. To close it, set `open` to false and wait for `closed`: until then
+// it's still fading out and has to stay.
 export component ModalPanel inherits Rectangle {
     in property <string> title;
     in property <length> panel-width: 560px;
+    in property <bool> open: true;
+    // The user wants it closed.
     callback dismissed();
+    // It's time to focus the first control.
+    callback opened();
+    callback closed();
 
-    background: Theme.scrim;
+    // From 0, gone, to 1, all there.
+    private property <float> presence: 0;
+    animate presence {
+        duration: root.open ? Motion.slow : Motion.standard;
+        easing: root.open ? Motion.arrive : Motion.ease;
+    }
+    changed presence => {
+        if !root.open && root.presence == 0 {
+            root.closed();
+        }
+    }
+
+    function follow-open() {
+        root.presence = root.open ? 1 : 0;
+        if root.open {
+            root.opened();
+        } else {
+            // Take the focus from whichever control has it, so that typing doesn't reach it.
+            keys.focus();
+            keys.clear-focus();
+        }
+    }
+    init => { root.follow-open(); }
+    changed open => { root.follow-open(); }
+
+    Rectangle {
+        background: Theme.scrim;
+        opacity: root.presence;
+    }
 
     // Swallow clicks and scrolling meant for the window behind.
     TouchArea {
         scroll-event(event) => { accept }
     }
 
-    FocusScope {
+    keys := FocusScope {
         // Only here to catch Escape bubbling up from the dialog's controls.
         focus-on-tab-navigation: false;
         focus-on-click: false;
@@ -537,13 +613,16 @@ export component ModalPanel inherits Rectangle {
         Rectangle {
             width: min(root.panel-width, root.width - 48px);
             height: content.preferred-height;
+            y: (parent.height - self.height) / 2 + (1 - root.presence) * 16px;
+            opacity: root.presence;
+            transform-scale: 1 - (1 - root.presence) * 0.03;
             border-radius: Theme.radius-dialog;
             background: Theme.surface-overlay;
             border-width: 1px;
             border-color: Theme.border-strong.with-alpha(0.6);
             drop-shadow-blur: 40px;
             drop-shadow-offset-y: 12px;
-            drop-shadow-color: #000000a0;
+            drop-shadow-color: Theme.shadow;
 
             content := VerticalLayout {
                 padding: 24px;
@@ -557,5 +636,11 @@ export component ModalPanel inherits Rectangle {
                 @children
             }
         }
+    }
+
+    // While closing, swallow the second half of a double click.
+    TouchArea {
+        enabled: !root.open;
+        scroll-event(event) => { accept }
     }
 }

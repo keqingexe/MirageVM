@@ -1,4 +1,4 @@
-import { Theme } from "theme.slint";
+import { Motion, Theme } from "theme.slint";
 import { Dialog, Feed, NewVmErrors, NewVmForm, Status, VmStatus, VmView } from "types.slint";
 import { Button, ButtonKind, Icon, Modal } from "widgets.slint";
 import { Sidebar } from "sidebar.slint";
@@ -70,7 +70,32 @@ export component AppWindow inherits Window {
     private property <bool> has-vm: root.selected >= 0 && root.selected < root.vms.length;
     private property <VmView> current: root.vms[root.selected];
 
-    changed dialog => { Modal.open = root.dialog != Dialog.none; }
+    // The dialog on screen. It outlasts `dialog` while it fades out.
+    private property <Dialog> shown-dialog: Dialog.none;
+    // The VM the delete dialog asks about, whatever happens to the list behind it.
+    private property <VmView> to-delete;
+    changed dialog => {
+        Modal.open = root.dialog != Dialog.none;
+        if root.dialog != Dialog.none {
+            root.shown-dialog = root.dialog;
+        }
+        if root.dialog == Dialog.delete-vm {
+            root.to-delete = root.current;
+        }
+    }
+
+    // The details of another VM fade in. They don't start from nothing, so that holding down an
+    // arrow key in the list doesn't blank them.
+    private property <float> details-opacity: 1;
+    private property <duration> details-fade: 0ms;
+    animate details-opacity { duration: root.details-fade; easing: Motion.ease; }
+    private property <string> current-id: root.current.id;
+    changed current-id => {
+        root.details-fade = 0ms;
+        root.details-opacity = 0.2;
+        root.details-fade = Motion.slow;
+        root.details-opacity = 1;
+    }
 
     title: "MirageVM";
     icon: @image-url("icons/mirage.svg");
@@ -104,6 +129,7 @@ export component AppWindow inherits Window {
                 vertical-stretch: 1;
                 padding: 24px;
                 spacing: 20px;
+                opacity: root.details-opacity;
                 VmHeader { vm: root.current; }
                 VmCards { vm: root.current; }
                 Console {
@@ -134,9 +160,11 @@ export component AppWindow inherits Window {
         }
     }
 
-    if root.dialog == Dialog.new-vm: NewVmDialog {
+    if root.shown-dialog == Dialog.new-vm: NewVmDialog {
         width: 100%;
         height: 100%;
+        open: root.dialog == Dialog.new-vm;
+        closed => { root.shown-dialog = Dialog.none; }
         connected: root.connected;
         form <=> root.form;
         attempted <=> root.form-attempted;
@@ -144,16 +172,25 @@ export component AppWindow inherits Window {
         host-memory-mib: root.host-memory-mib;
         validate(form) => { root.validate-form(form) }
         browse => { root.browse-iso(); }
-        create => { root.create-vm(); }
+        // A dialog that is already closing can still see one more key press.
+        create => {
+            if self.open {
+                root.create-vm();
+            }
+        }
         dismissed => { root.dialog = Dialog.none; }
     }
-    if root.dialog == Dialog.delete-vm: DeleteDialog {
+    if root.shown-dialog == Dialog.delete-vm: DeleteDialog {
         width: 100%;
         height: 100%;
-        vm-name: root.current.name;
+        open: root.dialog == Dialog.delete-vm;
+        closed => { root.shown-dialog = Dialog.none; }
+        vm-name: root.to-delete.name;
         confirmed => {
-            root.dialog = Dialog.none;
-            root.delete-vm(root.current.id);
+            if self.open {
+                root.dialog = Dialog.none;
+                root.delete-vm(root.to-delete.id);
+            }
         }
         dismissed => { root.dialog = Dialog.none; }
     }

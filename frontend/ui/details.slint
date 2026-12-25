@@ -1,4 +1,4 @@
-import { Theme } from "theme.slint";
+import { Motion, Theme } from "theme.slint";
 import { Feed, Format, Status, VmStatus, VmView } from "types.slint";
 import { Button, ButtonKind, Icon, Meter } from "widgets.slint";
 import { StatusColor, StatusDot } from "sidebar.slint";
@@ -205,6 +205,7 @@ export component VmHeader inherits HorizontalLayout {
                 height: 28px;
                 border-radius: 14px;
                 background: StatusColor.tint(root.vm.status).with-alpha(0.14);
+                animate background { duration: Motion.standard; easing: Motion.ease; }
                 HorizontalLayout {
                     padding-left: 12px;
                     padding-right: 14px;
@@ -216,6 +217,7 @@ export component VmHeader inherits HorizontalLayout {
                     Text {
                         text: Status.label(root.vm.status);
                         color: StatusColor.tint(root.vm.status);
+                        animate color { duration: Motion.standard; easing: Motion.ease; }
                         font-size: 13px;
                         font-weight: 600;
                         vertical-alignment: center;
