@@ -1,0 +1,327 @@
+import { Motion, Theme } from "theme.slint";
+import { Format, NewVmErrors, NewVmForm, Pending, Status, VmStatus, VmView } from "types.slint";
+import { Button, ButtonKind, Icon, InputBox, PathText, ScrollThumb } from "widgets.slint";
+import { Card } from "details.slint";
+
+// A setting: what it is on the left, its control (the child) on the right. The line under the name is
+// always there, so an error doesn't move anything.
+component SettingRow inherits Rectangle {
+    in property <string> name;
+    in property <string> helper;
+    in property <string> error;
+
+    height: 56px;
+    Rectangle {
+        x: 16px;
+        y: 0;
+        width: parent.width - 32px;
+        height: 1px;
+        background: Theme.border-subtle.with-alpha(0.55);
+    }
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 16px;
+        VerticalLayout {
+            // The columns share the row two to three, whatever is in them.
+            min-width: 0px;
+            preferred-width: 0px;
+            horizontal-stretch: 2;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.name;
+                color: Theme.text;
+                font-size: Theme.label;
+                font-weight: 500;
+                accessible-role: none;
+            }
+            Text {
+                text: root.error != "" ? root.error : root.helper;
+                color: root.error != "" ? Theme.danger : Theme.text-dim;
+                font-size: Theme.caption;
+                overflow: elide;
+                accessible-role: none;
+            }
+        }
+        VerticalLayout {
+            min-width: 0px;
+            preferred-width: 0px;
+            horizontal-stretch: 3;
+            alignment: center;
+            @children
+        }
+    }
+}
+
+component Value inherits Text {
+    color: Theme.text;
+    font-size: Theme.label;
+    font-weight: 500;
+    horizontal-alignment: right;
+    overflow: elide;
+}
+
+export component Hardware inherits Rectangle {
+    in property <VmView> vm;
+    in-out property <NewVmForm> form;
+    in property <NewVmErrors> errors;
+    // Whether the form differs from what's configured.
+    in property <bool> edited;
+    in property <[Pending]> pending;
+    in property <int> host-cores;
+    in property <int> host-memory-mib;
+    callback save();
+    callback reset();
+    callback browse();
+
+    private property <bool> editable: Status.can-edit(root.vm.status);
+    private property <bool> valid: root.errors == { };
+
+    pure function stepped(text: string, delta: int, maximum: int) -> string {
+        clamp(round(text.to-float()) + delta, 1, maximum)
+    }
+    function submit() {
+        if root.editable && root.edited && root.valid {
+            root.save();
+        }
+    }
+
+    page := Flickable {
+        width: 100%;
+        height: 100%;
+        content-width: self.width;
+        content-height: max(self.height, content.preferred-height);
+
+        content := VerticalLayout {
+            alignment: start;
+            padding: 20px;
+            padding-left: 24px;
+            padding-right: 24px;
+            spacing: 16px;
+
+            Card {
+                VerticalLayout {
+                    HorizontalLayout {
+                        height: 48px;
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        spacing: 8px;
+                        Text {
+                            text: "Configuration";
+                            color: Theme.text;
+                            font-size: Theme.label;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        if !root.editable: HorizontalLayout {
+                            spacing: 6px;
+                            VerticalLayout {
+                                alignment: center;
+                                Icon {
+                                    size: 16px;
+                                    source: @image-url("icons/info.svg");
+                                    colorize: Theme.text-dim;
+                                }
+                            }
+                            Text {
+                                text: "Stop the VM to change it";
+                                color: Theme.text-muted;
+                                font-size: Theme.caption;
+                                vertical-alignment: center;
+                            }
+                        }
+                        // Only there when there's something to save.
+                        if root.editable && root.edited: HorizontalLayout {
+                            spacing: 8px;
+                            VerticalLayout {
+                                alignment: center;
+                                Button {
+                                    text: "Discard";
+                                    kind: ButtonKind.text;
+                                    compact: true;
+                                    clicked => { root.reset(); }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Button {
+                                    text: "Save changes";
+                                    icon: @image-url("icons/check.svg");
+                                    kind: ButtonKind.filled;
+                                    compact: true;
+                                    enabled: root.valid;
+                                    clicked => { root.submit(); }
+                                }
+                            }
+                        }
+                    }
+
+                    SettingRow {
+                        name: "Name";
+                        helper: "How it's listed in MirageVM";
+                        error: root.errors.name;
+                        if !root.editable: Value { text: root.vm.name; }
+                        if root.editable: InputBox {
+                            label: "Name";
+                            in-dialog: false;
+                            compact: true;
+                            text <=> root.form.name;
+                            error: root.errors.name;
+                            accepted => { root.submit(); }
+                        }
+                    }
+                    SettingRow {
+                        name: "Virtual CPUs";
+                        helper: root.host-cores + " threads on this computer";
+                        error: root.errors.cpu-cores;
+                        if !root.editable: Value { text: root.vm.cpu-cores; }
+                        if root.editable: InputBox {
+                            label: "Virtual CPUs";
+                            in-dialog: false;
+                            compact: true;
+                            text <=> root.form.cpu-cores;
+                            error: root.errors.cpu-cores;
+                            input-type: InputType.number;
+                            stepper: true;
+                            stepped(direction) => {
+                                root.form.cpu-cores = root.stepped(root.form.cpu-cores, direction, root.host-cores);
+                            }
+                            accepted => { root.submit(); }
+                        }
+                    }
+                    SettingRow {
+                        name: "Memory";
+                        helper: Format.memory(root.host-memory-mib) + " in this computer";
+                        error: root.errors.memory-mib;
+                        if !root.editable: Value { text: Format.memory(root.vm.memory-mib); }
+                        if root.editable: InputBox {
+                            label: "Memory in MiB";
+                            in-dialog: false;
+                            compact: true;
+                            text <=> root.form.memory-mib;
+                            error: root.errors.memory-mib;
+                            input-type: InputType.number;
+                            suffix: "MiB";
+                            accepted => { root.submit(); }
+                        }
+                    }
+                    SettingRow {
+                        name: "Disk size";
+                        helper: "Can grow, but not shrink";
+                        error: root.errors.disk-gib;
+                        if !root.editable: Value { text: root.vm.disk-gib + " GiB"; }
+                        if root.editable: InputBox {
+                            label: "Disk size in GiB";
+                            in-dialog: false;
+                            compact: true;
+                            text <=> root.form.disk-gib;
+                            error: root.errors.disk-gib;
+                            input-type: InputType.number;
+                            suffix: "GiB";
+                            accepted => { root.submit(); }
+                        }
+                    }
+                    SettingRow {
+                        name: "ISO image";
+                        helper: "Leave it empty to detach";
+                        error: root.errors.iso-path;
+                        if !root.editable && root.vm.iso-path == "": Value {
+                            text: "None attached";
+                            color: Theme.text-dim;
+                        }
+                        if !root.editable && root.vm.iso-path != "": PathText {
+                            text: root.vm.iso-path;
+                            align-right: true;
+                        }
+                        if root.editable: HorizontalLayout {
+                            spacing: 8px;
+                            InputBox {
+                                horizontal-stretch: 1;
+                                label: "ISO image";
+                                in-dialog: false;
+                                compact: true;
+                                placeholder: "None attached";
+                                text <=> root.form.iso-path;
+                                error: root.errors.iso-path;
+                                accepted => { root.submit(); }
+                            }
+                            Button {
+                                text: "Browse";
+                                icon: @image-url("icons/folder.svg");
+                                compact: true;
+                                clicked => { root.browse(); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.pending.length > 0: Rectangle {
+                border-radius: Theme.radius-card;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+                VerticalLayout {
+                    padding-bottom: 8px;
+                    HorizontalLayout {
+                        height: 40px;
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        spacing: 8px;
+                        alignment: start;
+                        VerticalLayout {
+                            alignment: center;
+                            Icon {
+                                size: 16px;
+                                source: @image-url("icons/clock.svg");
+                                colorize: Theme.text-dim;
+                            }
+                        }
+                        Text {
+                            text: "Waiting for the backend";
+                            color: Theme.text-muted;
+                            font-size: Theme.label;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                    for item in root.pending: HorizontalLayout {
+                        height: 28px;
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        spacing: 16px;
+                        Text {
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            horizontal-stretch: 2;
+                            text: item.name;
+                            color: Theme.text-muted;
+                            font-size: Theme.label;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Text {
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            horizontal-stretch: 3;
+                            text: item.note;
+                            color: Theme.text-dim;
+                            font-size: Theme.caption;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ScrollThumb {
+        x: parent.width - self.width - 2px;
+        height: 100%;
+        content-height: page.content-height;
+        visible-height: page.height;
+        content-y: page.content-y;
+        scrolled(y) => { page.content-y = y; }
+    }
+}

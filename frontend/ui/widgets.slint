@@ -79,7 +79,7 @@ component Pressable {
 }
 
 // `accent` is the softer of the two accent-coloured kinds, for buttons that are always on screen.
-export enum ButtonKind { filled, accent, tonal, text, danger, danger-filled }
+export enum ButtonKind { filled, accent, tonal, text, danger-filled }
 
 export component Button inherits Rectangle {
     in property <string> text;
@@ -87,22 +87,22 @@ export component Button inherits Rectangle {
     in property <ButtonKind> kind: tonal;
     in property <bool> enabled <=> press.enabled;
     in property <bool> in-dialog <=> press.in-dialog;
-    in property <length> icon-size: 20px;
+    // For toolbars.
+    in property <bool> compact: false;
     callback clicked <=> press.clicked;
 
     private property <bool> has-icon: root.icon.width > 0;
     private property <color> content:
-        !root.enabled ? Theme.text-dim.with-alpha(0.65)
+        !root.enabled ? Theme.text-dim.with-alpha(0.55)
         : root.kind == ButtonKind.filled ? Theme.accent-on-primary
         : root.kind == ButtonKind.accent ? Theme.accent-on-container
         : root.kind == ButtonKind.text ? Theme.accent-primary
-        : root.kind == ButtonKind.danger ? Theme.danger
         : root.kind == ButtonKind.danger-filled ? Theme.on-danger
         : Theme.text;
 
     animate content { duration: Motion.standard; easing: Motion.ease; }
 
-    height: 44px;
+    height: root.compact ? 32px : 36px;
     accessible-role: button;
     accessible-label: root.text;
     accessible-enabled: root.enabled;
@@ -116,12 +116,13 @@ export component Button inherits Rectangle {
     // Everything that's drawn. It gives way under a press, while `press` keeps its size, so that a
     // click on the very edge still counts.
     face := Rectangle {
-        border-radius: self.height / 2;
-        border-width: root.kind == ButtonKind.danger ? 1px : 0px;
+        border-radius: Theme.radius-control;
+        // Outlined rather than filled when there's nothing to press.
+        border-width: root.kind == ButtonKind.text ? 0px : 1px;
         border-color: !root.enabled ? Theme.border-subtle
-            : Theme.danger.with-alpha(press.has-hover || press.pressed ? 0.8 : 0.4);
-        background: root.kind == ButtonKind.text || root.kind == ButtonKind.danger ? transparent
-            : !root.enabled ? Theme.text.with-alpha(0.07)
+            : root.kind == ButtonKind.tonal ? Theme.text.with-alpha(0.12)
+            : transparent;
+        background: root.kind == ButtonKind.text || !root.enabled ? transparent
             : root.kind == ButtonKind.filled ? Theme.accent-primary
             : root.kind == ButtonKind.accent ? Theme.accent-container
             : root.kind == ButtonKind.danger-filled ? Theme.danger
@@ -142,15 +143,15 @@ export component Button inherits Rectangle {
         }
 
         HorizontalLayout {
-            padding-left: root.has-icon ? 16px : 22px;
-            padding-right: 22px;
-            spacing: 8px;
+            padding-left: root.has-icon ? (root.compact ? 8px : 12px) : 16px;
+            padding-right: root.compact ? 12px : 16px;
+            spacing: root.compact ? 6px : 8px;
             alignment: center;
 
             if root.has-icon: VerticalLayout {
                 alignment: center;
                 Icon {
-                    size: root.icon-size;
+                    size: root.compact ? 16px : 18px;
                     source: root.icon;
                     colorize: root.content;
                 }
@@ -158,7 +159,7 @@ export component Button inherits Rectangle {
             Text {
                 text: root.text;
                 color: root.content;
-                font-size: Theme.body;
+                font-size: root.compact ? Theme.label : Theme.body;
                 font-weight: 600;
                 vertical-alignment: center;
                 accessible-role: none;
@@ -182,6 +183,9 @@ export component IconButton inherits Rectangle {
     in property <string> label;
     // Shows the label to the right on hover, for a button without a caption nearby.
     in property <bool> tooltip: false;
+    // Turns coral under the mouse, for something that can't be undone.
+    in property <bool> danger: false;
+    in property <length> icon-size: 18px;
     in property <bool> enabled <=> press.enabled;
     in property <bool> in-dialog <=> press.in-dialog;
     in property <bool> tab-stop <=> press.tab-stop;
@@ -200,8 +204,11 @@ export component IconButton inherits Rectangle {
 
     // Gives way under a press, like the face of a `Button`.
     face := Rectangle {
-        border-radius: 10px;
-        background: press.pressed ? Theme.text.with-alpha(0.2)
+        border-radius: Theme.radius-control;
+        background: !root.enabled ? transparent
+            : root.danger && (press.pressed || press.has-hover) ?
+                Theme.danger.with-alpha(press.pressed ? 0.24 : Theme.tint-opacity)
+            : press.pressed ? Theme.text.with-alpha(0.2)
             : press.has-hover ? Theme.surface-interactive
             : transparent;
         transform-scale: root.enabled && press.pressed ? 0.88 : 1;
@@ -212,9 +219,10 @@ export component IconButton inherits Rectangle {
         }
 
         Icon {
-            size: 18px;
+            size: root.icon-size;
             source: root.icon;
-            colorize: !root.enabled ? Theme.border-strong
+            colorize: !root.enabled ? Theme.text-dim.with-alpha(0.55)
+                : root.danger && (press.has-hover || press.pressed) ? Theme.danger
                 : press.has-hover || press.pressed ? Theme.text
                 : Theme.text-muted;
             animate colorize { duration: Motion.quick; easing: Motion.ease; }
@@ -286,6 +294,14 @@ export component InputBox inherits Rectangle {
     in property <string> suffix;
     in property <InputType> input-type <=> input.input-type;
     in-out property <string> text <=> input.text;
+    // In front of the text.
+    in property <image> icon;
+    // For toolbars.
+    in property <bool> compact: false;
+    // Outside of dialogs, it can't be reached while one is open.
+    in property <bool> in-dialog: true;
+    // Shows a button that empties it, which Escape does as well.
+    in property <bool> clearable: false;
     // Shows − and + buttons, and makes the up and down arrow keys step as well.
     in property <bool> stepper: false;
     callback accepted <=> input.accepted;
@@ -293,14 +309,21 @@ export component InputBox inherits Rectangle {
     callback edited <=> input.edited;
     callback stepped(direction: int);
 
+    function empty() {
+        root.text = "";
+        root.edited();
+    }
+
     forward-focus: input;
-    height: 44px;
-    border-radius: Theme.radius-field;
+    height: root.compact ? 32px : 36px;
+    border-radius: Theme.radius-control;
     background: Theme.surface-base;
     border-width: input.has-focus || root.error != "" ? 2px : 1px;
     border-color: root.error != "" ? Theme.danger
         : input.has-focus ? Theme.accent-primary
-        : Theme.border-strong;
+        // Against the sidebar, the darkest surface, less is enough.
+        : root.in-dialog ? Theme.border-strong
+        : Theme.border-strong.with-alpha(0.8);
     animate border-color { duration: Motion.quick; easing: Motion.ease; }
 
     TouchArea {
@@ -311,10 +334,18 @@ export component InputBox inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: 14px;
-        padding-right: root.stepper ? 6px : 14px;
+        padding-left: root.icon.width > 0 ? 8px : 12px;
+        padding-right: root.stepper || root.clearable ? 4px : 12px;
         spacing: 8px;
 
+        if root.icon.width > 0: VerticalLayout {
+            alignment: center;
+            Icon {
+                size: 16px;
+                source: root.icon;
+                colorize: Theme.text-dim;
+            }
+        }
         Rectangle {
             horizontal-stretch: 1;
             min-width: 24px;
@@ -326,19 +357,20 @@ export component InputBox inherits Rectangle {
                 height: 100%;
                 text: root.placeholder;
                 color: Theme.text-dim;
-                font-size: Theme.body;
+                font-size: root.compact ? Theme.label : Theme.body;
                 vertical-alignment: center;
                 overflow: elide;
                 accessible-role: none;
             }
             input := TextInput {
+                enabled: root.in-dialog || !Modal.open;
                 // Keeps the cursor in view when the text is wider than the box.
                 property <length> scroll: 0px;
                 x: self.scroll;
                 width: max(parent.width - self.scroll, self.preferred-width);
                 height: 100%;
                 color: Theme.text;
-                font-size: Theme.body;
+                font-size: root.compact ? Theme.label : Theme.body;
                 vertical-alignment: center;
                 single-line: true;
                 selection-background-color: Theme.accent-container;
@@ -364,8 +396,25 @@ export component InputBox inherits Rectangle {
                         root.stepped(-1);
                         return accept;
                     }
+                    if root.clearable && root.text != "" && event.text == Key.Escape {
+                        root.empty();
+                        return accept;
+                    }
                     reject
                 }
+            }
+        }
+
+        if root.clearable && root.text != "": VerticalLayout {
+            alignment: center;
+            IconButton {
+                width: 24px;
+                height: 24px;
+                icon-size: 14px;
+                icon: @image-url("icons/close.svg");
+                label: "Clear";
+                tab-stop: false;
+                clicked => { root.empty(); }
             }
         }
 
@@ -381,9 +430,12 @@ export component InputBox inherits Rectangle {
             VerticalLayout {
                 alignment: center;
                 IconButton {
+                    width: 28px;
+                    height: 28px;
+                    icon-size: 16px;
                     icon: @image-url("icons/remove.svg");
                     label: "Decrease " + root.label;
-                    in-dialog: true;
+                    in-dialog: root.in-dialog;
                     tab-stop: false;
                     clicked => {
                         root.stepped(-1);
@@ -393,9 +445,12 @@ export component InputBox inherits Rectangle {
             VerticalLayout {
                 alignment: center;
                 IconButton {
+                    width: 28px;
+                    height: 28px;
+                    icon-size: 16px;
                     icon: @image-url("icons/add.svg");
                     label: "Increase " + root.label;
-                    in-dialog: true;
+                    in-dialog: root.in-dialog;
                     tab-stop: false;
                     clicked => {
                         root.stepped(1);
@@ -552,8 +607,8 @@ export component Segments inherits Rectangle {
     animate position { duration: Motion.standard; easing: Motion.ease; }
 
     forward-focus: keys;
-    height: 44px;
-    border-radius: self.height / 2;
+    height: 40px;
+    border-radius: 10px;
     background: Theme.surface-base;
     border-width: 1px;
     border-color: Theme.border-strong;
@@ -564,7 +619,7 @@ export component Segments inherits Rectangle {
         x: root.gap + root.position * root.segment-width;
         width: root.segment-width;
         height: root.height - 2 * root.gap;
-        border-radius: self.height / 2;
+        border-radius: Theme.radius-small;
         background: Theme.accent-container;
         FocusRing {
             shown: keys.has-focus;
@@ -738,8 +793,8 @@ export component Switch inherits Rectangle {
         VerticalLayout {
             alignment: center;
             track := Rectangle {
-                width: 48px;
-                height: 28px;
+                width: 44px;
+                height: 24px;
                 border-radius: self.height / 2;
                 background: root.checked ? Theme.accent-primary : Theme.surface-base;
                 border-width: 2px;
@@ -747,10 +802,10 @@ export component Switch inherits Rectangle {
                 animate background, border-color { duration: Motion.standard; easing: Motion.ease; }
 
                 Rectangle {
-                    x: 6px + root.position * (track.width - 12px - self.width);
-                    width: 16px;
-                    height: 16px;
-                    border-radius: 8px;
+                    x: 5px + root.position * (track.width - 10px - self.width);
+                    width: 14px;
+                    height: 14px;
+                    border-radius: 7px;
                     background: root.checked ? Theme.accent-on-primary : Theme.text-muted;
                     transform-scale: press.pressed ? 1.25 : press.has-hover ? 1.12 : 1;
                     animate background { duration: Motion.standard; easing: Motion.ease; }
@@ -774,14 +829,15 @@ export component Meter inherits Rectangle {
     in property <string> label;
     // 0 to 1.
     in property <float> value;
-    in property <color> tint: Theme.meter;
+    in property <color> tint;
     // Animated instead of the width, so that the fill doesn't lag behind when the window resizes.
     private property <float> filled: clamp(root.value, 0, 1);
     animate filled { duration: Motion.slow; easing: Motion.ease; }
 
     height: 8px;
     border-radius: 4px;
-    background: Theme.surface-interactive;
+    // Sunk into the card it's on.
+    background: Theme.surface-base;
     clip: true;
     accessible-role: progress-indicator;
     accessible-label: root.label;
@@ -793,6 +849,243 @@ export component Meter inherits Rectangle {
         border-radius: 4px;
         background: root.tint;
         animate background { duration: Motion.slow; easing: Motion.ease; }
+    }
+}
+
+// The last minute as paths, from `src/chart.rs`. Empty until there are two samples.
+export struct Chart {
+    line: string,
+    area: string,
+}
+
+// An area chart small enough to go without labels: the card around it names what it shows, and the
+// number next to it is where the line ends.
+export component Sparkline inherits Rectangle {
+    in property <string> label;
+    in property <Chart> chart;
+    in property <color> tint;
+    // What it's on, for the gap around the dot.
+    in property <color> surface: Theme.surface-elevated;
+    // Where the line ends, from 0 to 1.
+    in property <float> value;
+
+    accessible-role: image;
+    accessible-label: root.label;
+
+    // The bottom is zero, the top is everything there is.
+    for line in 3: Rectangle {
+        y: line * (root.height - 1px) / 2;
+        height: 1px;
+        background: Theme.border-subtle.with-alpha(line == 2 ? 1 : 0.45);
+    }
+    plot := Rectangle {
+        // Room for half of the dot.
+        width: parent.width - 6px;
+        x: 0;
+
+        if root.chart.area != "": Path {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            viewbox-width: 59;
+            viewbox-height: 100;
+            fit: ImageFit.fill;
+            commands: root.chart.area;
+            fill: @linear-gradient(180deg, root.tint.with-alpha(0.32) 0%, root.tint.with-alpha(0.04) 100%);
+        }
+        if root.chart.line != "": Path {
+            viewbox-width: 59;
+            viewbox-height: 100;
+            fit: ImageFit.fill;
+            commands: root.chart.line;
+            stroke: root.tint;
+            stroke-width: 2px;
+            stroke-line-join: LineJoin.round;
+            stroke-line-cap: LineCap.round;
+        }
+        Rectangle {
+            x: parent.width - 1px - self.width / 2;
+            y: 1px + (1 - clamp(root.value, 0, 1)) * (parent.height - 2px) - self.height / 2;
+            width: 10px;
+            height: 10px;
+            border-radius: 5px;
+            background: root.tint;
+            border-width: 2px;
+            border-color: root.surface;
+        }
+    }
+}
+
+// Pages to choose from, with a line under the current one. Works like `Segments`.
+export component TabBar inherits Rectangle {
+    in property <string> label;
+    in property <[string]> tabs;
+    in property <[image]> icons;
+    in property <int> current;
+    callback chosen <=> keys.chosen;
+
+    private property <length> tab-width: 116px;
+    // Where the line is drawn. It glides to a new choice.
+    private property <float> position: root.current;
+    animate position { duration: Motion.standard; easing: Motion.ease; }
+
+    forward-focus: keys;
+    width: root.tabs.length * root.tab-width;
+    height: 40px;
+    accessible-role: tab-list;
+    accessible-label: root.label;
+
+    keys := OptionKeys {
+        enabled: !Modal.open;
+        count: root.tabs.length;
+        current: root.current;
+
+        for name[index] in root.tabs: page := Rectangle {
+            private property <bool> is-current: index == root.current;
+            private property <color> content: self.is-current ? Theme.text
+                : touch.has-hover ? Theme.text
+                : Theme.text-muted;
+            animate content { duration: Motion.quick; easing: Motion.ease; }
+
+            x: index * root.tab-width;
+            width: root.tab-width;
+            accessible-role: tab;
+            accessible-label: name;
+            accessible-item-selectable: true;
+            accessible-item-selected: self.is-current;
+            accessible-action-default => { touch.clicked(); }
+
+            Rectangle {
+                y: 4px;
+                width: parent.width - 8px;
+                height: 30px;
+                border-radius: Theme.radius-control;
+                background: Theme.text;
+                opacity: touch.pressed ? 0.1 : touch.has-hover ? 0.06 : 0;
+                animate opacity { duration: Motion.quick; easing: Motion.ease; }
+            }
+            Rectangle {
+                y: 4px;
+                width: parent.width - 8px;
+                height: 30px;
+                FocusRing {
+                    shown: keys.has-focus && index == root.current;
+                    radius: Theme.radius-control - 3px;
+                }
+            }
+            HorizontalLayout {
+                y: 4px;
+                height: 30px;
+                alignment: center;
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    Icon {
+                        size: 16px;
+                        source: root.icons[index];
+                        colorize: page.is-current ? Theme.accent-primary : page.content;
+                    }
+                }
+                Text {
+                    text: name;
+                    color: page.content;
+                    font-size: Theme.label;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+            }
+            touch := TouchArea {
+                mouse-cursor: MouseCursor.pointer;
+                clicked => { keys.choose(index); }
+            }
+        }
+        // The current tab's line.
+        Rectangle {
+            x: root.position * root.tab-width + 12px;
+            y: parent.height - 2px;
+            width: root.tab-width - 24px;
+            height: 2px;
+            border-radius: 1px;
+            background: Theme.accent-primary;
+        }
+    }
+}
+
+// A file's path. When it's too long its start is cut off rather than its end, which has the name.
+export component PathText inherits Rectangle {
+    in property <string> text;
+    in property <color> ink: Theme.text;
+    // What it's on, for the start to fade into.
+    in property <color> surface: Theme.surface-elevated;
+    // Where a text that fits goes.
+    in property <bool> align-right: false;
+    private property <length> room: self.width - path.preferred-width;
+
+    min-width: 0px;
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+    min-height: path.preferred-height;
+    clip: true;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+
+    path := Text {
+        x: root.room < 0px || root.align-right ? root.room : 0px;
+        width: self.preferred-width;
+        text: root.text;
+        color: root.ink;
+        font-family: Theme.mono-family;
+        font-size: Theme.caption;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    if root.room < 0px: Rectangle {
+        x: 0;
+        width: 32px;
+        height: path.preferred-height;
+        background: @linear-gradient(90deg, root.surface 0%, root.surface.with-alpha(0) 100%);
+    }
+}
+
+// A small tinted square with an icon.
+export component Badge inherits Rectangle {
+    in property <image> icon;
+    in property <color> tint;
+    in property <length> size: 32px;
+
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 4;
+    background: root.tint.with-alpha(Theme.tint-opacity);
+    animate background { duration: Motion.standard; easing: Motion.ease; }
+    Icon {
+        size: round(root.size / 1px * 0.6) * 1px;
+        source: root.icon;
+        colorize: root.tint;
+        animate colorize { duration: Motion.standard; easing: Motion.ease; }
+    }
+}
+
+// Copies something, and says so for a moment.
+export component CopyButton inherits IconButton {
+    callback copy();
+    private property <bool> copied: false;
+
+    width: 28px;
+    height: 28px;
+    icon-size: 16px;
+    icon: root.copied ? @image-url("icons/check.svg") : @image-url("icons/copy.svg");
+    clicked => {
+        root.copy();
+        root.copied = true;
+        timer.restart();
+    }
+    timer := Timer {
+        interval: 1500ms;
+        running: root.copied;
+        triggered => { root.copied = false; }
     }
 }
 

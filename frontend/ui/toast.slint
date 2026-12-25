@@ -1,0 +1,101 @@
+import { Motion, Theme } from "theme.slint";
+import { Notice } from "types.slint";
+import { Badge, IconButton } from "widgets.slint";
+
+// Says what went wrong, in a corner where it's in nobody's way. It stays until it's closed or the next
+// request works out: a hint on how to fix KVM takes longer to read, and to follow, than any timeout.
+export component Toast inherits Rectangle {
+    in property <Notice> notice;
+    callback dismissed();
+
+    private property <bool> open: root.notice.title != "";
+    // What's on screen. It outlasts `notice` while it fades out.
+    private property <Notice> shown;
+    private property <float> presence: root.open ? 1 : 0;
+    animate presence {
+        duration: root.open ? Motion.slow : Motion.standard;
+        easing: root.open ? Motion.arrive : Motion.ease;
+    }
+    changed notice => { root.keep(); }
+    init => { root.keep(); }
+    function keep() {
+        if root.open {
+            root.shown = root.notice;
+        }
+    }
+
+    height: content.preferred-height;
+    visible: root.presence > 0;
+    opacity: root.presence;
+    border-radius: Theme.radius-card;
+    background: Theme.surface-overlay;
+    border-width: 1px;
+    border-color: Theme.danger.with-alpha(0.4);
+    drop-shadow-blur: 24px;
+    drop-shadow-offset-y: 8px;
+    drop-shadow-color: Theme.shadow;
+    accessible-role: text;
+    accessible-label: root.shown.title + ". " + root.shown.message + " " + root.shown.hint;
+    accessible-live-region: AccessibleLiveness.assertive;
+
+    // Clicks don't go through to what's behind it.
+    TouchArea { }
+
+    content := HorizontalLayout {
+        padding: 12px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: start;
+            Badge {
+                icon: @image-url("icons/warning.svg");
+                tint: Theme.danger;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 4px;
+            alignment: center;
+            Text {
+                text: root.shown.title;
+                color: Theme.text;
+                font-size: Theme.body;
+                font-weight: 600;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+            if root.shown.message != "": Text {
+                text: root.shown.message;
+                color: Theme.text-muted;
+                font-size: Theme.label;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+            if root.shown.hint != "": Text {
+                text: root.shown.hint;
+                color: Theme.text;
+                font-size: Theme.label;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+            if root.shown.code != "": Text {
+                text: root.shown.code;
+                color: Theme.text-dim;
+                font-family: Theme.mono-family;
+                font-size: 11px;
+                accessible-role: none;
+            }
+        }
+        VerticalLayout {
+            alignment: start;
+            IconButton {
+                width: 28px;
+                height: 28px;
+                icon-size: 16px;
+                icon: @image-url("icons/close.svg");
+                label: "Dismiss";
+                enabled: root.open;
+                clicked => { root.dismissed(); }
+            }
+        }
+    }
+}

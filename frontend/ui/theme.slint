@@ -4,25 +4,25 @@ export global Theme {
     // Material You colours. The values here are the neutral fallback; `src/theme.rs` replaces them
     // with the same tones in the accent colour chosen in Settings, by default the desktop's.
 
-    // Surfaces, darkest to lightest: higher ones are lighter instead of casting shadows.
-    in property <color> surface-console: #0e0e0e;
-    in property <color> surface-base: #131313;
-    in property <color> surface-sidebar: #1b1b1b;
-    in property <color> surface-elevated: #1f1f1f;
-    in property <color> surface-overlay: #2a2a2a;
-    in property <color> surface-interactive: #353535;
+    // Surfaces, by depth. The console is sunk into the window, the sidebar frames it, cards lie on top
+    // and dialogs float above. Higher ones are lighter instead of casting shadows.
+    in property <color> surface-console: #0b0b0b;
+    in property <color> surface-sidebar: #131313;
+    in property <color> surface-base: #1b1b1b;
+    in property <color> surface-elevated: #262626;
+    in property <color> surface-overlay: #2c2c2c;
+    in property <color> surface-interactive: #393939;
     // The selected row in a list. Its text is `accent-on-container`.
-    in property <color> surface-selected: #393939;
+    in property <color> surface-selected: #353535;
     in property <color> border-subtle: #393939;
-    in property <color> border-strong: #777777;
+    in property <color> border-strong: #7c7c7c;
 
-    // For small areas such as icons, focus rings and a dialog's main button.
+    // For primary actions, the active tab, and focus rings.
     in property <color> accent-primary: #c6c6c6;
     in property <color> accent-on-primary: #303030;
     // For larger areas, which would glow in `accent-primary`.
     in property <color> accent-container: #474747;
     in property <color> accent-on-container: #e2e2e2;
-    in property <color> meter: #9e9e9e;
 
     // The rest means the same on every desktop, so it doesn't follow the accent.
     out property <color> scrim: #060606c0;
@@ -32,23 +32,38 @@ export global Theme {
     out property <color> text-muted: #b0b0b0;
     out property <color> text-dim: #9b9b9b;
 
-    out property <color> running: #7fd99a;
-    out property <color> paused: #f1c066;
-    out property <color> stopped: #b9b9b9;
-    out property <color> danger: #ffb0a6;
-    out property <color> on-danger: #55110c;
-    out property <color> danger-container: #43211f;
-    out property <color> meter-paused: #b89a63;
-    out property <color> meter-critical: #d58c82;
+    // What state something is in. Reserved for that: nothing else is emerald, amber or coral.
+    out property <color> running: #48da93;
+    out property <color> paused: #f8bd58;
+    out property <color> stopped: #9fadbe;
+    out property <color> danger: #fb9588;
+    out property <color> on-danger: #4c1e19;
+    // How strongly a badge or pill is tinted with its own colour.
+    out property <float> tint-opacity: 0.15;
 
-    out property <length> radius-field: 12px;
-    out property <length> radius-card: 16px;
-    out property <length> radius-dialog: 28px;
+    // Which resource something is about. Told apart by any kind of colour vision.
+    out property <color> cpu: #5e9bfe;
+    out property <color> memory: #ab66c1;
+    out property <color> disk: #31aca3;
+
+    // Badges for guest systems, all equally light.
+    out property <color> guest-blue: #89c0fa;
+    out property <color> guest-cyan: #66d0e1;
+    out property <color> guest-indigo: #9eadf8;
+    out property <color> guest-violet: #c4a9f5;
+    out property <color> guest-pink: #f59bc6;
+    out property <color> guest-orange: #f7aa7b;
+
+    out property <length> radius-small: 6px;
+    out property <length> radius-control: 8px;
+    out property <length> radius-card: 12px;
+    out property <length> radius-dialog: 20px;
 
     out property <length> caption: 12px;
+    out property <length> label: 13px;
     out property <length> body: 14px;
-    out property <length> title: 16px;
-    out property <length> headline: 26px;
+    out property <length> figure: 24px;
+    out property <length> headline: 24px;
 
     // The desktop's monospace font. Set once at startup from Rust.
     in property <string> mono-family: "DejaVu Sans Mono";
@@ -62,7 +77,7 @@ export global Theme {
 export global Motion {
     // Hover, press and the slider.
     out property <duration> quick: Theme.reduced-motion ? 0ms : 120ms;
-    // Letting go of a button, selection, status, and dialogs on their way out.
+    // Letting go of a button, selection, status, tabs, and dialogs on their way out.
     out property <duration> standard: Theme.reduced-motion ? 0ms : 180ms;
     // Dialogs on their way in, the details of another VM, and meters.
     out property <duration> slow: Theme.reduced-motion ? 0ms : 220ms;

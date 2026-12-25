@@ -1,269 +1,529 @@
 import { Motion, Theme } from "theme.slint";
-import { Feed, Format, Status, VmStatus, VmView } from "types.slint";
-import { Button, ButtonKind, Icon, Meter } from "widgets.slint";
-import { StatusColor, StatusDot } from "sidebar.slint";
+import { Feed, Format, HostView, Status, VmStatus, VmView } from "types.slint";
+import {
+    Badge, Button, ButtonKind, Chart, CopyButton, Icon, IconButton, Meter, PathText, Sparkline
+} from "widgets.slint";
+import { GuestBadge, StatusDot, StatusPill } from "status.slint";
 
-export component Toolbar inherits Rectangle {
-    in property <bool> has-vm;
-    in property <VmStatus> status;
-    callback start();
-    callback pause();
-    callback stop();
-    callback delete();
+// Which VM this is, and what can be done with it.
+export component VmHeader inherits Rectangle {
+    in property <VmView> vm;
+    callback start-vm();
+    callback pause-vm();
+    callback stop-vm();
+    callback delete-vm();
 
-    height: 76px;
+    height: 88px;
 
     HorizontalLayout {
         padding-left: 24px;
-        padding-right: 24px;
-        spacing: 10px;
+        padding-right: 20px;
+        spacing: 16px;
 
         VerticalLayout {
             alignment: center;
-            Button {
-                text: root.has-vm && root.status == VmStatus.paused ? "Resume" : "Start";
-                icon: @image-url("icons/play.svg");
-                kind: ButtonKind.filled;
-                enabled: root.has-vm && Status.can-start(root.status);
-                clicked => { root.start(); }
+            GuestBadge {
+                size: 48px;
+                guest: root.vm.guest;
             }
         }
         VerticalLayout {
             alignment: center;
-            Button {
-                text: "Pause";
-                icon: @image-url("icons/pause.svg");
-                enabled: root.has-vm && Status.can-pause(root.status);
-                clicked => { root.pause(); }
-            }
-        }
-        VerticalLayout {
-            alignment: center;
-            Button {
-                text: "Stop";
-                icon: @image-url("icons/stop.svg");
-                enabled: root.has-vm && Status.can-stop(root.status);
-                clicked => { root.stop(); }
-            }
-        }
-        Rectangle { horizontal-stretch: 1; }
-        VerticalLayout {
-            alignment: center;
-            Button {
-                text: "Delete";
-                icon: @image-url("icons/delete.svg");
-                kind: ButtonKind.danger;
-                enabled: root.has-vm && Status.can-delete(root.status);
-                clicked => { root.delete(); }
-            }
-        }
-    }
-
-    Rectangle {
-        y: parent.height - 1px;
-        height: 1px;
-        background: Theme.border-subtle;
-    }
-}
-
-component Card inherits Rectangle {
-    // Zero minimum and preferred widths make the cards in a row equally wide.
-    min-width: 0px;
-    preferred-width: 0px;
-    horizontal-stretch: 1;
-    vertical-stretch: 0;
-    border-radius: Theme.radius-card;
-    border-width: 1px;
-    border-color: Theme.border-subtle;
-    background: Theme.surface-elevated;
-}
-
-component CardLabel inherits HorizontalLayout {
-    in property <image> icon;
-    in property <string> text;
-    spacing: 8px;
-    alignment: start;
-    Icon {
-        size: 18px;
-        source: root.icon;
-        colorize: Theme.text-dim;
-    }
-    Text {
-        text: root.text;
-        color: Theme.text-muted;
-        font-size: 13px;
-        font-weight: 500;
-        vertical-alignment: center;
-    }
-}
-
-// An allocation (cores, memory) with its live usage underneath.
-component UsageCard inherits Card {
-    in property <image> icon;
-    in property <string> label;
-    in property <string> allocated;
-    in property <VmStatus> status;
-    in property <Feed> feed;
-    // 0 to 1.
-    in property <float> usage;
-    in property <string> usage-text;
-
-    private property <bool> live: root.status != VmStatus.stopped && root.feed == Feed.live;
-
-    VerticalLayout {
-        padding: 18px;
-        spacing: 10px;
-        CardLabel {
-            icon: root.icon;
-            text: root.label;
-        }
-        HorizontalLayout {
-            spacing: 12px;
-            Text {
-                text: root.allocated;
-                color: Theme.text;
-                font-size: 22px;
-                font-weight: 600;
-                horizontal-stretch: 1;
-                overflow: elide;
-            }
-            if root.live: Text {
-                text: root.usage-text;
-                color: Theme.text-muted;
-                font-size: 13px;
-                vertical-alignment: bottom;
-            }
-        }
-        Rectangle {
-            height: 18px;
-            if root.live: Meter {
-                label: root.label + " usage";
-                value: root.usage;
-                tint: root.status == VmStatus.paused ? Theme.meter-paused
-                    : root.usage >= 0.9 ? Theme.meter-critical
-                    : Theme.meter;
-            }
-            if !root.live: Text {
-                x: 0;
-                width: 100%;
-                text: root.feed == Feed.unsupported ? "Live usage isn't available yet"
-                    : root.status == VmStatus.stopped ? "Usage appears while the VM is running"
-                    : "Waiting for usage data…";
-                color: Theme.text-dim;
-                font-size: 13px;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-        }
-    }
-}
-
-component FactCard inherits Card {
-    in property <image> icon;
-    in property <string> label;
-    in property <string> value;
-    in property <bool> muted;
-
-    VerticalLayout {
-        padding: 18px;
-        padding-top: 16px;
-        padding-bottom: 16px;
-        spacing: 8px;
-        CardLabel {
-            icon: root.icon;
-            text: root.label;
-        }
-        Text {
-            text: root.value;
-            color: root.muted ? Theme.text-dim : Theme.text;
-            font-size: Theme.title;
-            font-weight: root.muted ? 400 : 500;
-            overflow: elide;
-        }
-    }
-}
-
-export component VmHeader inherits HorizontalLayout {
-    in property <VmView> vm;
-    vertical-stretch: 0;
-    spacing: 14px;
-
-    Text {
-        text: root.vm.name;
-        color: Theme.text;
-        font-size: Theme.headline;
-        font-weight: 600;
-        overflow: elide;
-    }
-    // Takes the leftover width, with the pill at its start, next to the name.
-    HorizontalLayout {
-        horizontal-stretch: 1;
-        alignment: start;
-        VerticalLayout {
-            alignment: center;
-            Rectangle {
-                height: 28px;
-                border-radius: 14px;
-                background: StatusColor.tint(root.vm.status).with-alpha(0.14);
-                animate background { duration: Motion.standard; easing: Motion.ease; }
+            spacing: 4px;
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: 12px;
+                Text {
+                    text: root.vm.name;
+                    color: Theme.text;
+                    font-size: Theme.headline;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                // Takes the leftover width, with the pill at its start, next to the name.
                 HorizontalLayout {
-                    padding-left: 12px;
-                    padding-right: 14px;
-                    spacing: 8px;
+                    horizontal-stretch: 1;
+                    alignment: start;
                     VerticalLayout {
                         alignment: center;
-                        StatusDot { status: root.vm.status; }
+                        StatusPill { status: root.vm.status; }
                     }
-                    Text {
-                        text: Status.label(root.vm.status);
-                        color: StatusColor.tint(root.vm.status);
-                        animate color { duration: Motion.standard; easing: Motion.ease; }
-                        font-size: 13px;
-                        font-weight: 600;
-                        vertical-alignment: center;
+                }
+            }
+            Text {
+                text: Format.cores(root.vm.cpu-cores) + "  ·  " + Format.memory(root.vm.memory-mib)
+                    + " RAM  ·  " + root.vm.disk-gib + " GiB disk";
+                color: Theme.text-muted;
+                font-size: Theme.label;
+                overflow: elide;
+            }
+        }
+
+        HorizontalLayout {
+            // Leaves the buttons as wide as they want to be.
+            alignment: end;
+            spacing: 6px;
+            VerticalLayout {
+                alignment: center;
+                Button {
+                    // As wide as "Resume" needs, so that the row doesn't jump.
+                    width: 92px;
+                    text: root.vm.status == VmStatus.paused ? "Resume" : "Start";
+                    icon: @image-url("icons/play.svg");
+                    kind: ButtonKind.filled;
+                    compact: true;
+                    enabled: Status.can-start(root.vm.status);
+                    clicked => { root.start-vm(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Button {
+                    text: "Pause";
+                    icon: @image-url("icons/pause.svg");
+                    compact: true;
+                    enabled: Status.can-pause(root.vm.status);
+                    clicked => { root.pause-vm(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Button {
+                    text: "Stop";
+                    icon: @image-url("icons/stop.svg");
+                    compact: true;
+                    enabled: Status.can-stop(root.vm.status);
+                    clicked => { root.stop-vm(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 9px;
+                    height: 20px;
+                    Rectangle {
+                        width: 1px;
+                        background: Theme.border-subtle;
                     }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: @image-url("icons/delete.svg");
+                    label: "Delete";
+                    danger: true;
+                    enabled: Status.can-delete(root.vm.status);
+                    clicked => { root.delete-vm(); }
                 }
             }
         }
     }
 }
 
-export component VmCards inherits GridLayout {
-    in property <VmView> vm;
+export component Card inherits Rectangle {
+    border-radius: Theme.radius-card;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+    background: Theme.surface-elevated;
+}
+
+// One of the cards for a resource. The children go below the figure.
+component ResourceCard inherits Card {
+    in property <image> icon;
+    in property <color> tint;
+    in property <string> label;
+    in property <string> note;
+    in property <string> figure;
+    in property <string> unit;
+    in property <length> plot-height: 56px;
+
+    // Zero minimum and preferred widths make the cards in a row equally wide.
+    min-width: 0px;
+    preferred-width: 0px;
+    horizontal-stretch: 1;
     vertical-stretch: 0;
+
+    VerticalLayout {
+        padding: 16px;
+        padding-top: 12px;
+        spacing: 8px;
+
+        HorizontalLayout {
+            height: 24px;
+            spacing: 8px;
+            Badge {
+                size: 24px;
+                icon: root.icon;
+                tint: root.tint;
+            }
+            Text {
+                text: root.label;
+                color: Theme.text-muted;
+                font-size: Theme.label;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.note;
+                color: Theme.text-dim;
+                font-size: Theme.caption;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            Text {
+                text: root.figure;
+                color: Theme.text;
+                font-size: Theme.figure;
+                font-weight: 700;
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: end;
+                padding-bottom: 4px;
+                Text {
+                    text: root.unit;
+                    color: Theme.text-dim;
+                    font-size: Theme.caption;
+                    overflow: elide;
+                }
+            }
+        }
+        Rectangle {
+            height: root.plot-height;
+            @children
+        }
+    }
+}
+
+component UsageCard inherits ResourceCard {
+    in property <VmStatus> status;
+    in property <Feed> feed;
+    in property <Chart> chart;
+    // 0 to 1.
+    in property <float> usage;
+
+    private property <bool> live: Status.is-active(root.status) && root.feed == Feed.live;
+
+    if root.live: Sparkline {
+        label: root.label + " usage over the last minute";
+        chart: root.chart;
+        tint: root.tint;
+        value: root.usage;
+        // A paused VM uses nothing. What it did before fades into the background.
+        opacity: root.status == VmStatus.paused ? 0.45 : 1;
+        animate opacity { duration: Motion.standard; easing: Motion.ease; }
+    }
+    if !root.live: Rectangle {
+        border-radius: Theme.radius-control;
+        background: Theme.surface-base.with-alpha(0.6);
+        Text {
+            width: parent.width - 16px;
+            text: root.feed == Feed.unsupported ? "Live usage isn't available yet"
+                : Status.is-active(root.status) ? "Waiting for usage data…"
+                : "Charted while the VM is running";
+            color: Theme.text-dim;
+            font-size: Theme.caption;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+component SectionTitle inherits HorizontalLayout {
+    in property <string> text;
+    in property <image> icon;
+    height: 40px;
+    padding-left: 16px;
+    padding-right: 16px;
+    spacing: 8px;
+    alignment: start;
+    VerticalLayout {
+        alignment: center;
+        Icon {
+            size: 16px;
+            source: root.icon;
+            colorize: Theme.text-dim;
+        }
+    }
+    Text {
+        text: root.text;
+        color: Theme.text;
+        font-size: Theme.label;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+}
+
+// A name and its value. `copyable` adds a button that copies the value.
+component FactRow inherits Rectangle {
+    in property <string> name;
+    in property <string> value;
+    in property <bool> muted;
+    in property <bool> is-path;
+    in property <bool> copyable;
+    in property <color> ink: root.muted ? Theme.text-dim : Theme.text;
+    callback copy(text: string);
+
+    height: 32px;
+    Rectangle {
+        x: 16px;
+        y: 0;
+        width: parent.width - 32px;
+        height: 1px;
+        background: Theme.border-subtle.with-alpha(0.55);
+    }
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: root.copyable ? 8px : 16px;
+        spacing: 12px;
+        Text {
+            width: 92px;
+            text: root.name;
+            color: Theme.text-muted;
+            font-size: Theme.label;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        @children
+        if root.is-path: PathText {
+            text: root.value;
+            ink: root.ink;
+        }
+        if !root.is-path: Text {
+            horizontal-stretch: 1;
+            text: root.value;
+            color: root.ink;
+            font-size: Theme.label;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.copyable: VerticalLayout {
+            alignment: center;
+            CopyButton {
+                label: "Copy " + root.name;
+                copy => { root.copy(root.value); }
+            }
+        }
+    }
+}
+
+export component Overview inherits VerticalLayout {
+    in property <VmView> vm;
+    in property <HostView> host;
+    callback copy(text: string);
+
+    private property <bool> live: Status.is-active(root.vm.status) && root.vm.usage == Feed.live;
+    // A taller window has room for more of a chart.
+    private property <length> plot-height: clamp(root.height - 430px, 56px, 104px);
+
+    alignment: start;
+    padding: 20px;
+    padding-left: 24px;
+    padding-right: 24px;
     spacing: 16px;
 
-    Row {
+    if root.vm.status == VmStatus.error: Rectangle {
+        border-radius: Theme.radius-card;
+        background: Theme.danger.with-alpha(0.1);
+        border-width: 1px;
+        border-color: Theme.danger.with-alpha(0.35);
+        HorizontalLayout {
+            padding: 12px;
+            padding-left: 16px;
+            spacing: 12px;
+            VerticalLayout {
+                alignment: center;
+                Icon {
+                    source: @image-url("icons/warning.svg");
+                    colorize: Theme.danger;
+                }
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: root.vm.problem != "" ? root.vm.problem : "The VM stopped because of an error.";
+                color: Theme.text;
+                font-size: Theme.label;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 16px;
         UsageCard {
             icon: @image-url("icons/cpu.svg");
+            tint: Theme.cpu;
             label: "Processor";
-            allocated: root.vm.cpu-cores == 1 ? "1 core" : root.vm.cpu-cores + " cores";
+            note: root.live ? "of " + Format.cores(root.vm.cpu-cores) : "";
+            figure: root.live ? round(root.vm.cpu-percent) + "%" : root.vm.cpu-cores;
+            unit: !root.live ? "vCPU"
+                : root.vm.status == VmStatus.paused ? "while paused"
+                : "average since start";
             status: root.vm.status;
             feed: root.vm.usage;
+            chart: root.vm.cpu-chart;
             usage: root.vm.cpu-percent / 100;
-            usage-text: round(root.vm.cpu-percent) + "%";
+            plot-height: root.plot-height;
         }
         UsageCard {
             icon: @image-url("icons/memory.svg");
+            tint: Theme.memory;
             label: "Memory";
-            allocated: Format.memory(root.vm.memory-mib);
+            note: root.live ? "of " + Format.memory(root.vm.memory-mib) : "";
+            figure: root.live ? Format.memory(root.vm.memory-used-mib) : Format.memory(root.vm.memory-mib);
+            unit: root.live ? "estimated" : "allocated";
             status: root.vm.status;
             feed: root.vm.usage;
+            chart: root.vm.memory-chart;
             usage: root.vm.memory-mib == 0 ? 0 : root.vm.memory-used-mib / root.vm.memory-mib;
-            usage-text: Format.memory(root.vm.memory-used-mib) + " used";
+            plot-height: root.plot-height;
+        }
+        ResourceCard {
+            private property <float> used: root.host.disk-total-gib == 0 ? 0
+                : 1 - root.host.disk-free-gib / root.host.disk-total-gib;
+            icon: @image-url("icons/disk.svg");
+            tint: Theme.disk;
+            label: "Disk";
+            figure: root.vm.disk-gib + " GiB";
+            unit: "virtual size";
+            plot-height: root.plot-height;
+            if root.host.disk-total-gib > 0: VerticalLayout {
+                alignment: center;
+                spacing: 6px;
+                HorizontalLayout {
+                    Text {
+                        text: "Host storage";
+                        color: Theme.text-muted;
+                        font-size: Theme.caption;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: round(used * 100) + "% used";
+                        color: Theme.text-muted;
+                        font-size: Theme.caption;
+                    }
+                }
+                Meter {
+                    label: "Host storage in use";
+                    value: used;
+                    tint: Theme.disk;
+                }
+                Text {
+                    text: root.host.disk-free-gib + " of " + root.host.disk-total-gib + " GiB free";
+                    color: Theme.text-dim;
+                    font-size: Theme.caption;
+                    overflow: elide;
+                }
+            }
         }
     }
-    Row {
-        FactCard {
-            icon: @image-url("icons/disk.svg");
-            label: "Disk";
-            value: root.vm.disk-gib + " GiB";
+
+    HorizontalLayout {
+        spacing: 16px;
+        Card {
+            min-width: 0px;
+            preferred-width: 0px;
+            horizontal-stretch: 1;
+            VerticalLayout {
+                padding-bottom: 8px;
+                alignment: start;
+                SectionTitle {
+                    text: "Summary";
+                    icon: @image-url("icons/info.svg");
+                }
+                FactRow {
+                    name: "Status";
+                    value: Status.label(root.vm.status)
+                        + (Status.is-active(root.vm.status) && root.vm.uptime-seconds > 0 ?
+                            " · up " + Format.duration(root.vm.uptime-seconds) : "");
+                    VerticalLayout {
+                        alignment: center;
+                        StatusDot { status: root.vm.status; }
+                    }
+                }
+                FactRow {
+                    name: "Disk image";
+                    value: root.vm.disk-path != "" ? root.vm.disk-path : "Unknown";
+                    muted: root.vm.disk-path == "";
+                    is-path: root.vm.disk-path != "";
+                    copyable: root.vm.disk-path != "";
+                    copy(text) => { root.copy(text); }
+                }
+                FactRow {
+                    name: "ISO image";
+                    value: root.vm.iso-path != "" ? root.vm.iso-path : "None attached";
+                    muted: root.vm.iso-path == "";
+                    is-path: root.vm.iso-path != "";
+                    copyable: root.vm.iso-path != "";
+                    copy(text) => { root.copy(text); }
+                }
+                FactRow {
+                    name: "Created";
+                    value: root.vm.created != "" ? root.vm.created : "Unknown";
+                    muted: root.vm.created == "";
+                }
+                FactRow {
+                    name: "Activity";
+                    value: root.live ? Format.bytes(root.vm.serial-bytes) + " serial · "
+                        + root.vm.io-exits + " I/O exits" : "None while it's off";
+                    muted: !root.live;
+                }
+            }
         }
-        FactCard {
-            icon: @image-url("icons/disc.svg");
-            label: "ISO image";
-            value: root.vm.iso-path != "" ? root.vm.iso-path : "None attached";
-            muted: root.vm.iso-path == "";
+        Card {
+            min-width: 0px;
+            preferred-width: 0px;
+            horizontal-stretch: 1;
+            VerticalLayout {
+                padding-bottom: 8px;
+                alignment: start;
+                SectionTitle {
+                    text: "Host";
+                    icon: @image-url("icons/host.svg");
+                }
+                if !root.host.known: FactRow {
+                    name: "Status";
+                    value: "Waiting for the backend…";
+                    muted: true;
+                }
+                if root.host.known: FactRow {
+                    name: "Virtualization";
+                    value: root.host.kvm-available ? "KVM " + root.host.kvm : root.host.kvm;
+                    ink: root.host.kvm-available ? Theme.text : Theme.paused;
+                }
+                if root.host.known: FactRow {
+                    name: "Processor";
+                    value: root.host.processor;
+                }
+                if root.host.known: FactRow {
+                    name: "Architecture";
+                    value: root.host.architecture + " · " + root.host.threads + " threads";
+                }
+                if root.host.known: FactRow {
+                    name: "Memory";
+                    value: Format.memory(root.host.memory-used-mib) + " of "
+                        + Format.memory(root.host.memory-total-mib) + " in use";
+                }
+                if root.host.known: FactRow {
+                    name: "System";
+                    value: root.host.system + " · " + root.host.kernel;
+                }
+            }
         }
+    }
+    if root.host.known && !root.host.kvm-available && root.host.kvm-hint != "": Text {
+        text: root.host.kvm-hint;
+        color: Theme.text-muted;
+        font-size: Theme.label;
+        wrap: word-wrap;
     }
 }

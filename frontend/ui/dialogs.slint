@@ -33,7 +33,7 @@ export component NewVmDialog inherits ModalPanel {
     opened => { name.focus(); }
 
     if !root.connected: Rectangle {
-        border-radius: Theme.radius-field;
+        border-radius: Theme.radius-control;
         background: Theme.accent-container.with-alpha(0.55);
         HorizontalLayout {
             padding: 12px;
@@ -46,7 +46,7 @@ export component NewVmDialog inherits ModalPanel {
                 }
             }
             Text {
-                text: "The backend isn't connected, so this VM can't be created yet.";
+                text: "The backend isn't running, so this VM can't be created.";
                 color: Theme.accent-on-container;
                 font-size: 13px;
                 wrap: word-wrap;
@@ -58,6 +58,7 @@ export component NewVmDialog inherits ModalPanel {
 
     Field {
         label: "Name";
+        helper: "How it's listed in MirageVM";
         error: root.errors.name;
         name := InputBox {
             label: "Name";
@@ -142,7 +143,7 @@ export component NewVmDialog inherits ModalPanel {
 
     Field {
         label: "ISO image";
-        helper: "Optional. The VM boots from it to install a system.";
+        helper: "Optional. It's saved with the VM, which can't boot from it yet.";
         error: root.errors.iso-path;
         HorizontalLayout {
             spacing: 12px;
@@ -192,7 +193,7 @@ export component DeleteDialog inherits ModalPanel {
     opened => { cancel.focus(); }
 
     Text {
-        text: "“" + root.vm-name + "” will be removed from MirageVM. This can't be undone.";
+        text: "“" + root.vm-name + "” and its virtual disk will be deleted. This can't be undone.";
         color: Theme.text-muted;
         font-size: Theme.body;
         wrap: word-wrap;
@@ -234,7 +235,7 @@ export component SettingsDialog inherits ModalPanel {
     private property <[AccentSource]> sources: [AccentSource.system, AccentSource.neutral, AccentSource.custom];
 
     title: "Settings";
-    centred-height: 428px;
+    centred-height: 410px;
 
     opened => { source.focus(); }
 

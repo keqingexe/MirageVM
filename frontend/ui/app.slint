@@ -1,20 +1,26 @@
 import { Motion, Theme } from "theme.slint";
 import {
-    AccentSource, Dialog, Feed, NewVmErrors, NewVmForm, SettingsForm, Status, VmStatus, VmView
+    AccentSource, ConsoleLine, Dialog, Feed, Guest, HostView, LineTone, NewVmErrors, NewVmForm, Notice, Pending,
+    SettingsForm, Status, Tab, VmStatus, VmView
 } from "types.slint";
-import { Button, ButtonKind, Icon, IconButton, Modal, Swatch } from "widgets.slint";
+import { Button, ButtonKind, Chart, Icon, IconButton, Modal, Swatch, TabBar } from "widgets.slint";
 import { Sidebar } from "sidebar.slint";
-import { Toolbar, VmCards, VmHeader } from "details.slint";
+import { Overview, VmHeader } from "details.slint";
 import { Console } from "console.slint";
+import { Hardware } from "hardware.slint";
+import { Toast } from "toast.slint";
 import { DeleteDialog, NewVmDialog, SettingsDialog } from "dialogs.slint";
 
 export {
-    AccentSource, Dialog, Feed, NewVmErrors, NewVmForm, SettingsForm, Status, Swatch, Theme, VmStatus, VmView
+    AccentSource, Chart, ConsoleLine, Dialog, Feed, Guest, HostView, LineTone, NewVmErrors, NewVmForm, Notice,
+    Pending, SettingsForm, Status, Swatch, Tab, Theme, VmStatus, VmView
 }
 
 component EmptyState inherits VerticalLayout {
     in property <string> heading;
     in property <string> body;
+    in property <image> icon: @image-url("icons/mirage.svg");
+    in property <color> tint: Theme.accent-primary;
     alignment: center;
     spacing: 8px;
     padding: 32px;
@@ -23,9 +29,9 @@ component EmptyState inherits VerticalLayout {
         alignment: center;
         padding-bottom: 12px;
         Icon {
-            size: 88px;
-            source: @image-url("icons/mirage.svg");
-            colorize: Theme.accent-primary.with-alpha(0.55);
+            size: 72px;
+            source: root.icon;
+            colorize: root.tint.with-alpha(0.7);
         }
     }
     Text {
@@ -50,10 +56,30 @@ component EmptyState inherits VerticalLayout {
 }
 
 export component AppWindow inherits Window {
-    // False until a backend is attached. See `src/backend.rs`.
+    // False without a backend. See `src/backend.rs`.
     in property <bool> connected: false;
+    // Why there is none.
+    in property <string> backend-problem;
     in property <[VmView]> vms;
     in-out property <int> selected: 0;
+    in-out property <Tab> tab: Tab.overview;
+    in property <HostView> host;
+    in-out property <Notice> notice;
+
+    in-out property <string> filter;
+    // The places in `vms` of those that fit the filter.
+    in-out property <[int]> matches;
+    callback filter-edited();
+    pure callback match-of(index: int) -> int;
+
+    // What's typed in the Hardware tab.
+    in-out property <NewVmForm> hardware;
+    in property <[Pending]> pending;
+    pure callback hardware-errors(form: NewVmForm, vm: VmView) -> NewVmErrors;
+    pure callback hardware-edited(form: NewVmForm, vm: VmView) -> bool;
+    callback reset-hardware();
+    callback save-hardware();
+    callback browse-hardware-iso();
 
     in-out property <Dialog> dialog: Dialog.none;
     in-out property <NewVmForm> form;
@@ -80,6 +106,18 @@ export component AppWindow inherits Window {
     callback pause-vm(id: string);
     callback stop-vm(id: string);
     callback delete-vm(id: string);
+    callback clear-console(id: string);
+    pure callback console-text(lines: [ConsoleLine]) -> string;
+
+    // Selects a VM and makes sure that it's in view.
+    public function reveal(index: int) {
+        if root.match-of(index) < 0 {
+            root.filter = "";
+            root.filter-edited();
+        }
+        root.selected = index;
+        sidebar.show-selected();
+    }
 
     private property <bool> has-vm: root.selected >= 0 && root.selected < root.vms.length;
     private property <VmView> current: root.vms[root.selected];
@@ -98,75 +136,138 @@ export component AppWindow inherits Window {
         }
     }
 
-    // The details of another VM fade in. They don't start from nothing, so that holding down an
-    // arrow key in the list doesn't blank them.
+    // The details of another VM fade in, and so does another tab's page. They don't start from
+    // nothing, so that holding down an arrow key in the list doesn't blank them.
     private property <float> details-opacity: 1;
     private property <duration> details-fade: 0ms;
     animate details-opacity { duration: root.details-fade; easing: Motion.ease; }
+    private property <float> page-opacity: 1;
+    private property <duration> page-fade: 0ms;
+    animate page-opacity { duration: root.page-fade; easing: Motion.ease; }
     private property <string> current-id: root.current.id;
     changed current-id => {
+        root.reset-hardware();
         root.details-fade = 0ms;
         root.details-opacity = 0.2;
         root.details-fade = Motion.slow;
         root.details-opacity = 1;
+    }
+    changed tab => {
+        root.page-fade = 0ms;
+        root.page-opacity = 0.2;
+        root.page-fade = Motion.slow;
+        root.page-opacity = 1;
     }
 
     title: "MirageVM";
     icon: @image-url("icons/mirage.svg");
     background: Theme.surface-base;
     preferred-width: 1180px;
-    preferred-height: 780px;
-    min-width: 860px;
+    preferred-height: 760px;
+    min-width: 960px;
     min-height: 640px;
     default-font-size: Theme.body;
 
     HorizontalLayout {
         sidebar := Sidebar {
             vms: root.vms;
+            matches: root.matches;
             selected <=> root.selected;
+            filter <=> root.filter;
+            host: root.host;
+            connected: root.connected;
+            filter-edited => { root.filter-edited(); }
+            match-of(index) => { root.match-of(index) }
             new-vm => { root.open-new-vm(); }
         }
 
         VerticalLayout {
             horizontal-stretch: 1;
 
-            Toolbar {
-                has-vm: root.has-vm;
-                status: root.current.status;
-                start => { root.start-vm(root.current.id); }
-                pause => { root.pause-vm(root.current.id); }
-                stop => { root.stop-vm(root.current.id); }
-                delete => { root.dialog = Dialog.delete-vm; }
+            if root.has-vm: VmHeader {
+                opacity: root.details-opacity;
+                vm: root.current;
+                start-vm => { root.start-vm(root.current.id); }
+                pause-vm => { root.pause-vm(root.current.id); }
+                stop-vm => { root.stop-vm(root.current.id); }
+                delete-vm => { root.dialog = Dialog.delete-vm; }
+            }
+            if root.has-vm: Rectangle {
+                height: 40px;
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: Theme.border-subtle;
+                }
+                TabBar {
+                    private property <[Tab]> all: [Tab.overview, Tab.console, Tab.hardware];
+                    x: 16px;
+                    label: "What to show about this VM";
+                    tabs: ["Overview", "Console", "Hardware"];
+                    icons: [
+                        @image-url("icons/overview.svg"),
+                        @image-url("icons/terminal.svg"),
+                        @image-url("icons/hardware.svg"),
+                    ];
+                    current: root.tab == Tab.overview ? 0 : root.tab == Tab.console ? 1 : 2;
+                    chosen(index) => { root.tab = self.all[index]; }
+                }
             }
 
-            if root.has-vm: VerticalLayout {
+            if root.has-vm: Rectangle {
                 vertical-stretch: 1;
-                padding: 24px;
-                spacing: 20px;
-                opacity: root.details-opacity;
-                VmHeader { vm: root.current; }
-                VmCards { vm: root.current; }
-                Console {
-                    vertical-stretch: 1;
+                opacity: min(root.details-opacity, root.page-opacity);
+                if root.tab == Tab.overview: Overview {
+                    width: 100%;
+                    height: 100%;
                     vm: root.current;
+                    host: root.host;
+                    copy(text) => { clipboard.put(text); }
+                }
+                if root.tab == Tab.console: VerticalLayout {
+                    padding: 20px;
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    Console {
+                        vm: root.current;
+                        copy-all => { clipboard.put(root.console-text(root.current.console-lines)); }
+                        clear => { root.clear-console(root.current.id); }
+                    }
+                }
+                if root.tab == Tab.hardware: Hardware {
+                    width: 100%;
+                    height: 100%;
+                    vm: root.current;
+                    form <=> root.hardware;
+                    errors: root.hardware-errors(root.hardware, root.current);
+                    edited: root.hardware-edited(root.hardware, root.current);
+                    pending: root.pending;
+                    host-cores: root.host-cores;
+                    host-memory-mib: root.host-memory-mib;
+                    save => { root.save-hardware(); }
+                    reset => { root.reset-hardware(); }
+                    browse => { root.browse-hardware-iso(); }
                 }
             }
             if !root.has-vm && !root.connected: EmptyState {
                 vertical-stretch: 1;
-                heading: "Backend not connected";
-                body: "This build doesn't include the MirageVM backend, so it can't list or run virtual machines.";
+                icon: @image-url("icons/warning.svg");
+                tint: Theme.danger;
+                heading: "The backend couldn't start";
+                body: root.backend-problem != "" ? root.backend-problem
+                    : "Without it, MirageVM can't list or run virtual machines.";
             }
             if !root.has-vm && root.connected: EmptyState {
                 vertical-stretch: 1;
                 heading: "Create your first virtual machine";
-                body: "Choose its CPU, memory and disk, and an ISO to install from.";
+                body: "Choose its CPU, memory and disk. It shows up here, ready to start.";
                 HorizontalLayout {
                     alignment: center;
                     padding-top: 16px;
                     Button {
                         text: "New VM";
                         icon: @image-url("icons/add.svg");
-                        kind: ButtonKind.accent;
+                        kind: ButtonKind.filled;
                         clicked => { root.open-new-vm(); }
                     }
                 }
@@ -174,15 +275,39 @@ export component AppWindow inherits Window {
         }
     }
 
-    // In the sidebar's footer, but last in the tab order: Tab goes from the list of VMs straight on to
+    // In the sidebar's footer, but late in the tab order: Tab goes from the list of VMs straight on to
     // what can be done with the selected one.
     IconButton {
-        x: 16px;
+        x: sidebar.width - self.width - 10px;
         y: root.height - (sidebar.footer-height + self.height) / 2;
         icon: @image-url("icons/settings.svg");
         label: "Settings";
         tooltip: true;
         clicked => { root.open-settings(); }
+    }
+
+    Toast {
+        width: 400px;
+        x: root.width - self.width - 20px;
+        y: root.height - self.height - 20px;
+        notice: root.notice;
+        dismissed => { root.notice = { }; }
+    }
+
+    // Slint only offers the clipboard to text fields, so this is one that nobody sees.
+    clipboard := TextInput {
+        visible: false;
+        enabled: false;
+        single-line: false;
+        width: 0px;
+        height: 0px;
+        accessible-role: none;
+        function put(text: string) {
+            self.text = text;
+            self.select-all();
+            self.copy();
+            self.text = "";
+        }
     }
 
     if root.shown-dialog == Dialog.new-vm: NewVmDialog {

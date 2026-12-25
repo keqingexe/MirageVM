@@ -1,0 +1,96 @@
+// How a VM looks wherever it shows up: its state's colour, dot and pill, and its guest's badge.
+
+import { Motion, Theme } from "theme.slint";
+import { Guest, Status, VmStatus } from "types.slint";
+import { Badge } from "widgets.slint";
+
+export global StatusColor {
+    pure public function tint(status: VmStatus) -> color {
+        status == VmStatus.running ? Theme.running
+            : status == VmStatus.paused ? Theme.paused
+            : status == VmStatus.error ? Theme.danger
+            : Theme.stopped
+    }
+}
+
+// Every state has a shape of its own, so none of them relies on colour alone: a disc runs, two bars
+// are paused, a ring is off and a square has a problem.
+export component StatusDot {
+    in property <VmStatus> status;
+    private property <color> tint: StatusColor.tint(root.status);
+    private property <bool> is-paused: root.status == VmStatus.paused;
+    width: 8px;
+    height: 8px;
+
+    Rectangle {
+        border-radius: root.status == VmStatus.error ? 2px : 4px;
+        background: root.status == VmStatus.stopped || root.is-paused ? transparent : root.tint;
+        border-width: root.is-paused ? 0px : 1.5px;
+        border-color: root.tint;
+        animate background, border-color { duration: Motion.standard; easing: Motion.ease; }
+    }
+    if root.is-paused: Rectangle {
+        x: 0;
+        width: 3px;
+        border-radius: 1px;
+        background: root.tint;
+    }
+    if root.is-paused: Rectangle {
+        x: 5px;
+        width: 3px;
+        border-radius: 1px;
+        background: root.tint;
+    }
+}
+
+export component StatusPill inherits Rectangle {
+    in property <VmStatus> status;
+    private property <color> tint: StatusColor.tint(root.status);
+
+    height: 24px;
+    border-radius: 12px;
+    background: root.tint.with-alpha(Theme.tint-opacity);
+    border-width: 1px;
+    border-color: root.tint.with-alpha(0.28);
+    animate background, border-color { duration: Motion.standard; easing: Motion.ease; }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 10px;
+        spacing: 6px;
+        VerticalLayout {
+            alignment: center;
+            StatusDot { status: root.status; }
+        }
+        Text {
+            text: Status.label(root.status);
+            color: root.tint;
+            animate color { duration: Motion.standard; easing: Motion.ease; }
+            font-size: Theme.caption;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component GuestBadge inherits Badge {
+    in property <Guest> guest;
+
+    tint: root.guest == Guest.debian ? Theme.guest-pink
+        : root.guest == Guest.ubuntu ? Theme.guest-orange
+        : root.guest == Guest.fedora ? Theme.guest-indigo
+        : root.guest == Guest.arch || root.guest == Guest.network ? Theme.guest-cyan
+        : root.guest == Guest.windows || root.guest == Guest.alpine ? Theme.guest-blue
+        : root.guest == Guest.nix ? Theme.guest-indigo
+        : root.guest == Guest.linux ? Theme.guest-violet
+        : Theme.stopped;
+    icon: root.guest == Guest.debian ? @image-url("icons/guest-debian.svg")
+        : root.guest == Guest.ubuntu ? @image-url("icons/guest-ubuntu.svg")
+        : root.guest == Guest.fedora ? @image-url("icons/guest-fedora.svg")
+        : root.guest == Guest.arch ? @image-url("icons/guest-arch.svg")
+        : root.guest == Guest.alpine ? @image-url("icons/guest-alpine.svg")
+        : root.guest == Guest.nix ? @image-url("icons/guest-nix.svg")
+        : root.guest == Guest.windows ? @image-url("icons/guest-windows.svg")
+        : root.guest == Guest.network ? @image-url("icons/guest-network.svg")
+        : root.guest == Guest.linux ? @image-url("icons/guest-linux.svg")
+        : @image-url("icons/guest-other.svg");
+}

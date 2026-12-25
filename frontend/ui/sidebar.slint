@@ -1,26 +1,8 @@
 import { ListView } from "std-widgets.slint";
 import { Motion, Theme } from "theme.slint";
-import { Status, VmStatus, VmView } from "types.slint";
-import { Button, ButtonKind, Icon, Modal, ScrollThumb } from "widgets.slint";
-
-export global StatusColor {
-    pure public function tint(status: VmStatus) -> color {
-        status == VmStatus.running ? Theme.running : status == VmStatus.paused ? Theme.paused : Theme.stopped
-    }
-}
-
-export component StatusDot inherits Rectangle {
-    in property <VmStatus> status;
-    private property <color> tint: StatusColor.tint(root.status);
-    width: 8px;
-    height: 8px;
-    border-radius: 4px;
-    // Hollow when stopped, so "off" doesn't rely on colour alone.
-    background: root.status == VmStatus.stopped ? transparent : root.tint;
-    border-width: 1.5px;
-    border-color: root.tint;
-    animate background, border-color { duration: Motion.standard; easing: Motion.ease; }
-}
+import { Format, HostView, Status, VmView } from "types.slint";
+import { Button, ButtonKind, Icon, InputBox, Modal, ScrollThumb } from "widgets.slint";
+import { GuestBadge, StatusDot } from "status.slint";
 
 component VmRow inherits Rectangle {
     in property <VmView> vm;
@@ -28,7 +10,7 @@ component VmRow inherits Rectangle {
     in property <bool> show-focus;
     callback clicked <=> touch.clicked;
 
-    height: 64px;
+    height: 52px;
     accessible-role: list-item;
     accessible-label: root.vm.name + ", " + Status.label(root.vm.status);
     accessible-item-selectable: true;
@@ -40,19 +22,16 @@ component VmRow inherits Rectangle {
     touch := TouchArea { }
 
     Rectangle {
-        x: 4px;
-        y: 2px;
-        width: parent.width - 8px;
-        height: parent.height - 4px;
-        border-radius: Theme.radius-card;
+        y: 1px;
+        height: parent.height - 2px;
+        border-radius: 10px;
         background: root.selected ? Theme.surface-selected
             : touch.pressed ? Theme.surface-interactive
-            : touch.has-hover ? Theme.surface-overlay
+            : touch.has-hover ? Theme.surface-elevated
             : transparent;
         border-width: root.show-focus ? 2px : 1px;
         border-color: root.show-focus ? Theme.accent-primary
-            : root.selected ? Theme.border-strong.with-alpha(0.5)
-            : touch.has-hover ? Theme.border-subtle
+            : root.selected ? Theme.accent-primary.with-alpha(0.22)
             : transparent;
         transform-scale: touch.pressed ? 0.98 : 1;
         animate background, border-color {
@@ -65,24 +44,13 @@ component VmRow inherits Rectangle {
         }
 
         HorizontalLayout {
-            padding-left: 12px;
+            padding-left: 8px;
             padding-right: 12px;
-            spacing: 12px;
+            spacing: 10px;
 
             VerticalLayout {
                 alignment: center;
-                Rectangle {
-                    width: 36px;
-                    height: 36px;
-                    border-radius: 12px;
-                    background: StatusColor.tint(root.vm.status).with-alpha(0.14);
-                    animate background { duration: Motion.standard; easing: Motion.ease; }
-                    Icon {
-                        source: @image-url("icons/monitor.svg");
-                        colorize: StatusColor.tint(root.vm.status);
-                        animate colorize { duration: Motion.standard; easing: Motion.ease; }
-                    }
-                }
+                GuestBadge { guest: root.vm.guest; }
             }
             VerticalLayout {
                 alignment: center;
@@ -91,27 +59,22 @@ component VmRow inherits Rectangle {
                 Text {
                     text: root.vm.name;
                     color: root.selected ? Theme.accent-on-container : Theme.text;
-                    font-size: Theme.body;
+                    font-size: Theme.label;
                     font-weight: 600;
                     overflow: elide;
                     accessible-role: none;
                 }
-                HorizontalLayout {
-                    spacing: 6px;
-                    alignment: start;
-                    VerticalLayout {
-                        alignment: center;
-                        StatusDot { status: root.vm.status; }
-                    }
-                    Text {
-                        text: Status.label(root.vm.status);
-                        color: StatusColor.tint(root.vm.status);
-                        animate color { duration: Motion.standard; easing: Motion.ease; }
-                        font-size: Theme.caption;
-                        font-weight: 500;
-                        accessible-role: none;
-                    }
+                Text {
+                    text: Format.cores(root.vm.cpu-cores) + " · " + Format.memory(root.vm.memory-mib);
+                    color: root.selected ? Theme.text-muted : Theme.text-dim;
+                    font-size: Theme.caption;
+                    overflow: elide;
+                    accessible-role: none;
                 }
+            }
+            VerticalLayout {
+                alignment: center;
+                StatusDot { status: root.vm.status; }
             }
         }
     }
@@ -119,36 +82,45 @@ component VmRow inherits Rectangle {
 
 export component Sidebar inherits Rectangle {
     in property <[VmView]> vms;
+    // Which of them fit the filter, in the order they're listed.
+    in property <[int]> matches;
     in-out property <int> selected;
+    in-out property <string> filter;
+    in property <HostView> host;
+    // Without a backend, there may be VMs that can't be listed.
+    in property <bool> connected;
+    callback filter-edited();
+    // Where in `matches` this VM is, or -1.
+    pure callback match-of(index: int) -> int;
     callback new-vm();
-    // Kept free below the list, for the window's settings button.
-    out property <length> footer-height: 56px;
+    // The window puts its settings button at the right end of the footer.
+    out property <length> footer-height: 48px;
 
-    width: 280px;
+    width: 264px;
     background: Theme.surface-sidebar;
 
-    function select(index: int) {
-        if index >= 0 && index < root.vms.length {
-            root.selected = index;
-            list.ensure-row-visible(index, ScrollBehavior.instant);
+    private property <int> position: root.match-of(root.selected);
+
+    function select(position: int) {
+        if position >= 0 && position < root.matches.length {
+            root.selected = root.matches[position];
+            list.ensure-row-visible(position, ScrollBehavior.instant);
         }
+    }
+    public function show-selected() {
+        root.select(root.position);
     }
 
     VerticalLayout {
-        padding-top: 20px;
-        padding-bottom: root.footer-height;
-        spacing: 20px;
-
         HorizontalLayout {
-            // The mark is inset in its box; this lines its edge up with the list below.
-            padding-left: 24px;
-            padding-right: 20px;
-            spacing: 10px;
-            alignment: start;
+            height: 60px;
+            padding-left: 16px;
+            padding-right: 12px;
+            spacing: 8px;
             VerticalLayout {
                 alignment: center;
                 Icon {
-                    size: 26px;
+                    size: 22px;
                     source: @image-url("icons/mirage.svg");
                     colorize: Theme.accent-primary;
                 }
@@ -156,62 +128,96 @@ export component Sidebar inherits Rectangle {
             Text {
                 text: "MirageVM";
                 color: Theme.text;
-                font-size: 18px;
+                font-size: 15px;
                 font-weight: 700;
                 vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            VerticalLayout {
+                alignment: center;
+                Button {
+                    text: "New VM";
+                    icon: @image-url("icons/add.svg");
+                    kind: ButtonKind.accent;
+                    compact: true;
+                    clicked => { root.new-vm(); }
+                }
             }
         }
 
         HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            InputBox {
+                label: "Filter virtual machines";
+                placeholder: "Filter by name or status";
+                icon: @image-url("icons/search.svg");
+                compact: true;
+                in-dialog: false;
+                clearable: true;
+                text <=> root.filter;
+                edited => { root.filter-edited(); }
+                accepted => { root.select(0); }
+            }
+        }
+
+        HorizontalLayout {
+            height: 40px;
             padding-left: 16px;
             padding-right: 16px;
-            Button {
-                text: "New VM";
-                icon: @image-url("icons/add.svg");
-                kind: ButtonKind.accent;
-                height: 48px;
-                clicked => {
-                    root.new-vm();
-                }
+            padding-top: 8px;
+            Text {
+                text: !root.connected && root.vms.length == 0 ? "VIRTUAL MACHINES" : "VIRTUAL MACHINES · "
+                    + (root.matches.length == root.vms.length ? "" : root.matches.length + " OF ")
+                    + root.vms.length;
+                color: Theme.text-dim;
+                font-size: 11px;
+                font-weight: 600;
+                letter-spacing: 0.6px;
+                vertical-alignment: center;
             }
         }
 
         Rectangle {
             vertical-stretch: 1;
 
-            if root.vms.length == 0: Text {
-                x: 28px;
+            if root.matches.length == 0: Text {
+                x: 16px;
                 y: 4px;
-                width: parent.width - 56px;
-                text: "No virtual machines";
+                width: parent.width - 32px;
+                text: root.vms.length > 0 ? "Nothing matches “" + root.filter + "”"
+                    : root.connected ? "None yet"
+                    : "Not available";
                 color: Theme.text-dim;
-                font-size: 13px;
+                font-size: Theme.label;
+                overflow: elide;
             }
 
             scope := FocusScope {
-                enabled: root.vms.length > 0 && !Modal.open;
+                enabled: root.matches.length > 0 && !Modal.open;
                 focus-on-click: false;
                 key-pressed(event) => {
                     if event.text == Key.UpArrow {
-                        root.select(root.selected - 1);
+                        root.select(root.position - 1);
                         return accept;
                     }
                     if event.text == Key.DownArrow {
-                        root.select(root.selected + 1);
+                        root.select(root.position + 1);
                         return accept;
                     }
                     reject
                 }
 
                 list := ListView {
-                    x: 12px;
+                    x: 8px;
                     y: 0;
-                    width: parent.width - 12px;
-                    // The list keeps 12px free for a horizontal scrollbar it never shows.
+                    width: parent.width - 8px;
+                    // The list keeps 12px free for scrollbars it never shows. At the right, that's where
+                    // `ScrollThumb` goes, and the rows end below the filter and "New VM".
                     height: parent.height + 12px;
                     vertical-scrollbar-policy: ScrollBarPolicy.always-off;
-                    for vm[index] in root.vms: VmRow {
-                        vm: vm;
+                    for index in root.matches: VmRow {
+                        vm: root.vms[index];
                         selected: index == root.selected;
                         show-focus: scope.has-focus && index == root.selected;
                         clicked => {
@@ -220,19 +226,46 @@ export component Sidebar inherits Rectangle {
                     }
                 }
                 ScrollThumb {
-                    x: parent.width - self.width - 1px;
+                    x: parent.width - self.width + 2px;
                     height: 100%;
                     content-height: list.content-height;
                     visible-height: list.visible-height;
                     content-y: list.content-y;
                     scrolled(y) => { list.content-y = y; }
                 }
-                // Where rows scroll out of sight, just above the footer.
-                Rectangle {
-                    y: parent.height;
-                    height: 1px;
-                    background: Theme.border-subtle;
-                    visible: list.content-height > list.visible-height;
+            }
+        }
+
+        Rectangle {
+            height: root.footer-height;
+            // Covers what the list draws below its end.
+            background: Theme.surface-sidebar;
+            Rectangle {
+                y: 0;
+                height: 1px;
+                background: Theme.border-subtle.with-alpha(0.7);
+            }
+            if root.host.known: kvm := HorizontalLayout {
+                private property <color> tint: root.host.kvm-available ? Theme.running : Theme.paused;
+                x: 16px;
+                width: parent.width - 64px;
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 6px;
+                        height: 6px;
+                        border-radius: root.host.kvm-available ? 3px : 1px;
+                        background: kvm.tint;
+                    }
+                }
+                Text {
+                    text: root.host.kvm-available ? "KVM ready" : "KVM unavailable";
+                    color: root.host.kvm-available ? Theme.text-muted : kvm.tint;
+                    font-size: Theme.caption;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                    overflow: elide;
                 }
             }
         }

@@ -1,7 +1,12 @@
 // Display types. They describe what is on screen, not what the backend stores: the adapter in
 // `src/backend.rs` is responsible for filling them from `vm-core` types.
 
-export enum VmStatus { stopped, running, paused }
+import { Chart } from "widgets.slint";
+
+export enum VmStatus { stopped, running, paused, error }
+
+// What seems to be installed on a VM, going by its name. Only for its badge. See `src/guest.rs`.
+export enum Guest { other, linux, debian, ubuntu, fedora, arch, alpine, nix, windows, network }
 
 // Whether a live stream (usage or serial output) can be shown for a VM.
 export enum Feed {
@@ -12,26 +17,87 @@ export enum Feed {
     live,
 }
 
+export enum LineTone { normal, dim, muted, ok, info, warning, error }
+
+export struct ConsoleLine {
+    // When it arrived.
+    time: string,
+    // A kernel timestamp, a status such as "[  OK  ]", or a log level. Ends in spaces, or is empty.
+    lead: string,
+    lead-tone: LineTone,
+    text: string,
+    tone: LineTone,
+    // The guest hasn't ended this line yet.
+    partial: bool,
+}
+
 export struct VmView {
     id: string,
     name: string,
+    guest: Guest,
     status: VmStatus,
+    // What went wrong, with `VmStatus.error`.
+    problem: string,
     cpu-cores: int,
     memory-mib: int,
     disk-gib: int,
+    disk-path: string,
     // Empty when no ISO is attached.
     iso-path: string,
+    created: string,
 
     usage: Feed,
     // 0 to 100, across all of the VM's cores.
     cpu-percent: float,
+    cpu-chart: Chart,
     memory-used-mib: int,
+    memory-chart: Chart,
+    uptime-seconds: int,
+    serial-bytes: int,
+    io-exits: int,
 
     console: Feed,
-    console-lines: [string],
+    console-lines: [ConsoleLine],
 }
 
-// What is typed in the New VM form. Numbers stay text until `src/new_vm.rs` validates them.
+// The computer the VMs run on.
+export struct HostView {
+    // False until the backend has had a first look.
+    known: bool,
+    system: string,
+    kernel: string,
+    processor: string,
+    threads: int,
+    architecture: string,
+    memory-used-mib: int,
+    memory-total-mib: int,
+    // Where the VMs' disks are.
+    disk-free-gib: int,
+    disk-total-gib: int,
+    kvm-available: bool,
+    // The API version, or why there's none.
+    kvm: string,
+    // How to fix it, if it's known.
+    kvm-hint: string,
+}
+
+// A problem to tell the user about. Without a title there's none.
+export struct Notice {
+    title: string,
+    message: string,
+    hint: string,
+    // The backend's stable name for this kind of problem.
+    code: string,
+}
+
+// Something the backend can't do yet.
+export struct Pending {
+    name: string,
+    note: string,
+}
+
+// What is typed in the New VM form and the Hardware tab. Numbers stay text until `src/new_vm.rs`
+// validates them.
 export struct NewVmForm {
     name: string,
     cpu-cores: string,
@@ -62,20 +128,43 @@ export struct SettingsForm {
 
 export enum Dialog { none, new-vm, delete-vm, settings }
 
+// In the order they're listed.
+export enum Tab { overview, console, hardware }
+
 export global Status {
     pure public function label(status: VmStatus) -> string {
-        status == VmStatus.running ? "Running" : status == VmStatus.paused ? "Paused" : "Stopped"
+        status == VmStatus.running ? "Running"
+            : status == VmStatus.paused ? "Paused"
+            : status == VmStatus.error ? "Error"
+            : "Stopped"
+    }
+
+    pure public function is-active(status: VmStatus) -> bool {
+        status == VmStatus.running || status == VmStatus.paused
     }
 
     // Which actions make sense in which state. "Start" also resumes a paused VM.
     pure public function can-start(status: VmStatus) -> bool { status != VmStatus.running }
     pure public function can-pause(status: VmStatus) -> bool { status == VmStatus.running }
-    pure public function can-stop(status: VmStatus) -> bool { status != VmStatus.stopped }
-    pure public function can-delete(status: VmStatus) -> bool { status == VmStatus.stopped }
+    pure public function can-stop(status: VmStatus) -> bool { root.is-active(status) }
+    pure public function can-delete(status: VmStatus) -> bool { !root.is-active(status) }
+    pure public function can-edit(status: VmStatus) -> bool { !root.is-active(status) }
 }
 
 export global Format {
+    pure public function cores(count: int) -> string {
+        count + " vCPU"
+    }
     pure public function memory(mib: int) -> string {
         mib < 1024 ? mib + " MiB" : round(mib / 1024 * 10) / 10 + " GiB"
+    }
+    pure public function bytes(count: int) -> string {
+        count < 1024 ? count + " B" : round(count / 1024 * 10) / 10 + " KiB"
+    }
+    pure public function duration(seconds: int) -> string {
+        seconds < 60 ? seconds + "s"
+            : seconds < 3600 ? floor(seconds / 60) + "m " + mod(seconds, 60) + "s"
+            : seconds < 86400 ? floor(seconds / 3600) + "h " + floor(mod(seconds, 3600) / 60) + "m"
+            : floor(seconds / 86400) + "d " + floor(mod(seconds, 86400) / 3600) + "h"
     }
 }

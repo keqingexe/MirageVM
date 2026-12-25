@@ -12,7 +12,7 @@ use crate::{AppWindow, Theme};
 /// Most chroma (OKLCH) a token takes from the accent, so that a vivid wallpaper doesn't glow.
 const ACCENT: f32 = 0.08;
 const CONTAINER: f32 = 0.05;
-const SELECTED: f32 = 0.03;
+const SELECTED: f32 = 0.035;
 /// Barely visible: surfaces are meant to read as charcoal.
 const SURFACE: f32 = 0.002;
 
@@ -96,21 +96,20 @@ pub fn apply(ui: &AppWindow, accent: Color) {
     let tone = |tone, max_chroma| tone_of(accent, tone, max_chroma);
     let theme = ui.global::<Theme>();
 
-    theme.set_surface_console(tone(4.0, SURFACE));
-    theme.set_surface_base(tone(6.0, SURFACE));
-    theme.set_surface_sidebar(tone(10.0, SURFACE));
-    theme.set_surface_elevated(tone(12.0, SURFACE));
-    theme.set_surface_overlay(tone(17.0, SURFACE));
-    theme.set_surface_interactive(tone(22.0, SURFACE));
-    theme.set_surface_selected(tone(24.0, SELECTED));
+    theme.set_surface_console(tone(3.0, SURFACE));
+    theme.set_surface_sidebar(tone(6.0, SURFACE));
+    theme.set_surface_base(tone(10.0, SURFACE));
+    theme.set_surface_elevated(tone(15.0, SURFACE));
+    theme.set_surface_overlay(tone(18.0, SURFACE));
+    theme.set_surface_interactive(tone(24.0, SURFACE));
+    theme.set_surface_selected(tone(22.0, SELECTED));
     theme.set_border_subtle(tone(24.0, SURFACE));
-    theme.set_border_strong(tone(50.0, SURFACE));
+    theme.set_border_strong(tone(52.0, SURFACE));
 
     theme.set_accent_primary(accent_primary(accent));
     theme.set_accent_on_primary(tone(20.0, ACCENT));
     theme.set_accent_container(tone(30.0, CONTAINER));
     theme.set_accent_on_container(tone(90.0, CONTAINER));
-    theme.set_meter(tone(65.0, ACCENT));
 }
 
 /// The colour with this hue and chroma whose CIE lightness is `tone`.

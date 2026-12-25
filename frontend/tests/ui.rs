@@ -7,18 +7,20 @@ use std::time::Duration;
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{
-    Key, Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent,
+    Clipboard, Key, Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent,
 };
 use slint::{
-    Color, ComponentHandle, LogicalPosition, Model, PhysicalSize, Rgb8Pixel, SharedString,
+    Color, ComponentHandle, LogicalPosition, Model, ModelRc, PhysicalSize, Rgb8Pixel, SharedString,
+    VecModel,
 };
 use vm_ui::backend::{Handler, Request};
+use vm_ui::chart::chart;
 use vm_ui::host::Host;
-use vm_ui::new_vm::NewVm;
+use vm_ui::new_vm::{Changes, NewVm};
 use vm_ui::settings::{self, Settings};
 use vm_ui::{
-    AccentSource, AppWindow, Dialog, Feed, Theme, VmStatus, VmView, build_on, show_vms, theme,
-    use_settings,
+    AccentSource, AppWindow, ConsoleLine, Dialog, Feed, HostView, Notice, Tab, Theme, VmStatus,
+    VmView, build_on, show_vms, theme, use_settings,
 };
 
 const SIZE: PhysicalSize = PhysicalSize {
@@ -36,6 +38,7 @@ const SETTLED: u64 = 300;
 struct Headless {
     window: Rc<MinimalSoftwareWindow>,
     clock: Rc<Cell<Duration>>,
+    clipboard: Rc<RefCell<String>>,
 }
 
 impl Platform for Headless {
@@ -46,6 +49,12 @@ impl Platform for Headless {
     /// Time only passes when a test says so, which makes animations reproducible.
     fn duration_since_start(&self) -> Duration {
         self.clock.get()
+    }
+
+    fn set_clipboard_text(&self, text: &str, clipboard: Clipboard) {
+        if clipboard == Clipboard::DefaultClipboard {
+            self.clipboard.replace(text.into());
+        }
     }
 }
 
@@ -66,14 +75,14 @@ impl Frame {
 
     /// How bright the VM's name above its details is.
     fn headline(&self) -> u8 {
-        let pixels = (100..140).flat_map(|y| self.row(y, 304..600));
+        let pixels = (20..50).flat_map(|y| self.row(y, 352..460));
         pixels.map(|pixel| pixel.g).max().unwrap()
     }
 
-    /// How many pixels wide the filled part of the processor meter is.
-    fn meter(&self, fill: Color) -> usize {
+    /// How many pixels wide the longest run of this colour in the cards at the top is.
+    fn widest(&self, fill: Color) -> usize {
         let filled = |p: &&Rgb8Pixel| (p.r, p.g, p.b) == (fill.red(), fill.green(), fill.blue());
-        let widths = (150..330).map(|y| self.row(y, 304..720).iter().filter(filled).count());
+        let widths = (200..340).map(|y| self.row(y, 288..1160).iter().filter(filled).count());
         widths.max().unwrap()
     }
 }
@@ -82,6 +91,7 @@ struct App {
     ui: AppWindow,
     window: Rc<MinimalSoftwareWindow>,
     clock: Rc<Cell<Duration>>,
+    clipboard: Rc<RefCell<String>>,
     requests: Rc<RefCell<Vec<Request>>>,
 }
 
@@ -90,9 +100,11 @@ impl App {
     fn start(connected: bool) -> Self {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         let clock = Rc::new(Cell::new(Duration::ZERO));
+        let clipboard = Rc::new(RefCell::new(String::new()));
         let platform = Headless {
             window: window.clone(),
             clock: clock.clone(),
+            clipboard: clipboard.clone(),
         };
         slint::platform::set_platform(Box::new(platform)).unwrap();
         let requests = Rc::new(RefCell::new(Vec::new()));
@@ -106,6 +118,7 @@ impl App {
             ui,
             window,
             clock,
+            clipboard,
             requests,
         };
         app.draw();
@@ -208,8 +221,12 @@ fn vm(name: &str, status: VmStatus) -> VmView {
     }
 }
 
-/// Tab stops before the toolbar: "New VM", then the VM list.
-const TOOLBAR: usize = 2;
+/// Tab stops before the toolbar: "New VM", the filter, then the VM list.
+const TOOLBAR: usize = 3;
+/// In the middle of the first row in the list of VMs. The next one is 52 pixels below.
+const FIRST_ROW: (f32, f32) = (140.0, 158.0);
+const SECOND_ROW: (f32, f32) = (140.0, 210.0);
+const NEW_VM_BUTTON: (f32, f32) = (206.0, 30.0);
 
 #[test]
 fn creates_a_vm_from_the_keyboard() {
@@ -336,7 +353,7 @@ fn delete_asks_first() {
 fn arrow_keys_move_through_the_list() {
     let vms = ["a", "b", "c"].map(|name| vm(name, VmStatus::Stopped));
     let app = App::with_vms(vms.to_vec());
-    app.tab(2);
+    app.tab(3);
     let mut visited = Vec::new();
     for key in [
         Key::UpArrow,
@@ -376,13 +393,11 @@ fn updating_the_list_keeps_the_selection() {
 
 #[test]
 fn works_with_the_mouse() {
-    let new_vm_button = (140.0, 90.0);
-    let second_row = (140.0, 230.0);
     let app = App::with_vms(vec![vm("a", VmStatus::Stopped), vm("b", VmStatus::Stopped)]);
-    app.click(second_row.0, second_row.1);
+    app.click(SECOND_ROW.0, SECOND_ROW.1);
     assert_eq!(app.ui.get_selected(), 1);
 
-    app.click(new_vm_button.0, new_vm_button.1);
+    app.click(NEW_VM_BUTTON.0, NEW_VM_BUTTON.1);
     assert_eq!(app.ui.get_dialog(), Dialog::NewVm);
 
     // The memory slider sits just below the middle of the window.
@@ -401,8 +416,7 @@ fn works_with_the_mouse() {
     );
 
     // The window behind the dialog doesn't react.
-    let first_row = (140.0, 166.0);
-    app.click(first_row.0, first_row.1);
+    app.click(FIRST_ROW.0, FIRST_ROW.1);
     assert_eq!(app.ui.get_selected(), 1);
     assert_eq!(app.ui.get_dialog(), Dialog::NewVm);
 }
@@ -508,27 +522,57 @@ fn details_fade_in_when_another_vm_is_selected() {
 
 #[test]
 fn meters_glide_to_a_new_value() {
-    let usage = |cpu_percent| VmView {
-        usage: Feed::Live,
-        cpu_percent,
-        ..vm("a", VmStatus::Running)
+    let app = App::with_vms(vec![vm("a", VmStatus::Stopped)]);
+    let used = |gib| {
+        app.ui.set_host(HostView {
+            disk_total_gib: 100,
+            disk_free_gib: 100 - gib,
+            ..Default::default()
+        })
     };
-    let app = App::with_vms(vec![usage(20.0)]);
-    let fill = app.ui.global::<Theme>().get_meter();
-    let low = app.draw().meter(fill);
-    show_vms(&app.ui, vec![usage(80.0)]);
-    assert_eq!(app.frame(0).meter(fill), low);
-    let during = app.frame(60).meter(fill);
-    let high = app.draw().meter(fill);
+    let fill = app.ui.global::<Theme>().get_disk();
+    used(20);
+    let low = app.draw().widest(fill);
+    used(80);
+    assert_eq!(app.frame(0).widest(fill), low);
+    let during = app.frame(60).widest(fill);
+    let high = app.draw().widest(fill);
     assert!(low < during && during < high, "{low}, {during}, {high}");
     assert!((high as f32 / low as f32 - 4.0).abs() < 0.2);
+}
+
+/// Every resource has a colour of its own, and is drawn in it only while there's something to show.
+#[test]
+fn usage_is_charted_while_a_vm_runs() {
+    let usage = |status| VmView {
+        usage: Feed::Live,
+        cpu_percent: 50.0,
+        cpu_chart: chart(&[0.5; 60]),
+        memory_mib: 100,
+        memory_used_mib: 25,
+        memory_chart: chart(&[0.25; 60]),
+        ..vm("a", status)
+    };
+    let app = App::with_vms(vec![usage(VmStatus::Running)]);
+    let theme = app.ui.global::<Theme>();
+    let hues = [theme.get_cpu(), theme.get_memory()];
+    let frame = app.draw();
+    for hue in hues {
+        assert!(frame.widest(hue) > 150, "{} wide", frame.widest(hue));
+    }
+    show_vms(&app.ui, vec![usage(VmStatus::Stopped)]);
+    let frame = app.draw();
+    for hue in hues {
+        // What's left is the icon.
+        assert!(frame.widest(hue) < 20, "{} wide", frame.widest(hue));
+    }
 }
 
 #[test]
 fn buttons_and_rows_respond_to_the_mouse() {
     let app = App::with_vms(vec![vm("a", VmStatus::Stopped), vm("b", VmStatus::Stopped)]);
     // Inside "New VM" and inside the second row, both clear of any text.
-    for (x, y) in [(60, 90), (250, 230)] {
+    for (x, y) in [(166, 24), (225, 192)] {
         let mouse = (x as f32, y as f32);
         let look = |ms| app.frame(ms).brightness(x, y);
         let rest = look(SETTLED);
@@ -552,7 +596,7 @@ fn buttons_and_rows_respond_to_the_mouse() {
 #[test]
 fn a_click_on_the_edge_of_a_button_counts() {
     let app = App::start(true);
-    let edge = (17.0, 90.0);
+    let edge = (251.0, 30.0);
     app.point(edge);
     app.mouse_down(edge);
     app.draw();
@@ -611,7 +655,7 @@ fn over(top: Color, opacity: f32, bottom: Color) -> Color {
 /// Checks every pairing the components use. The opacities are the ones in `ui/`.
 fn assert_wcag_aa(t: &Theme, scheme: &str) {
     const PRESSED: f32 = 0.16;
-    const STATUS_TINT: f32 = 0.14;
+    let tint_opacity = t.get_tint_opacity();
     let text = |what: &str, front, back| {
         let ratio = contrast(front, back);
         assert!(ratio >= 4.5, "{scheme}: {what} is {ratio:.2}:1");
@@ -628,8 +672,8 @@ fn assert_wcag_aa(t: &Theme, scheme: &str) {
 
     let surfaces = [
         ("console", t.get_surface_console()),
-        ("base", t.get_surface_base()),
         ("sidebar", t.get_surface_sidebar()),
+        ("base", t.get_surface_base()),
         ("elevated", t.get_surface_elevated()),
         ("overlay", t.get_surface_overlay()),
     ];
@@ -644,16 +688,68 @@ fn assert_wcag_aa(t: &Theme, scheme: &str) {
         ("Running", t.get_running()),
         ("Paused", t.get_paused()),
         ("Stopped", t.get_stopped()),
+        ("Error", t.get_danger()),
     ];
+    let (base, elevated) = (t.get_surface_base(), t.get_surface_elevated());
     for (name, tint) in statuses {
-        let row = [t.get_surface_sidebar(), t.get_surface_overlay()];
-        let active = [t.get_surface_interactive(), t.get_surface_selected()];
-        for back in row.into_iter().chain(active) {
-            text(&format!("{name} in the list"), tint, back);
+        // The sidebar's row, at rest, under the mouse, pressed and selected.
+        for back in [
+            t.get_surface_sidebar(),
+            elevated,
+            t.get_surface_interactive(),
+            t.get_surface_selected(),
+        ] {
+            shape(&format!("{name} dot"), tint, back);
         }
-        let pill = over(tint, STATUS_TINT, t.get_surface_base());
+        let pill = over(tint, tint_opacity, base);
         text(&format!("{name} pill"), tint, pill);
     }
+
+    // Badges, on the sidebar's rows, next to a VM's name, and in cards.
+    let guests = [
+        t.get_guest_blue(),
+        t.get_guest_cyan(),
+        t.get_guest_indigo(),
+        t.get_guest_violet(),
+        t.get_guest_pink(),
+        t.get_guest_orange(),
+        t.get_stopped(),
+    ];
+    for tint in guests {
+        for back in [t.get_surface_sidebar(), base, t.get_surface_selected()] {
+            shape("guest badge", tint, over(tint, tint_opacity, back));
+        }
+    }
+    for (name, tint) in [
+        ("cpu", t.get_cpu()),
+        ("memory", t.get_memory()),
+        ("disk", t.get_disk()),
+    ] {
+        shape(
+            &format!("{name} badge"),
+            tint,
+            over(tint, tint_opacity, elevated),
+        );
+        shape(&format!("{name} chart"), tint, elevated);
+        shape(&format!("{name} meter"), tint, base);
+    }
+
+    // The console's colours, as in `ui/console.slint`.
+    let console = t.get_surface_console();
+    for (name, ink) in [
+        ("ok", t.get_running()),
+        ("info", t.get_guest_blue()),
+        ("warning", t.get_paused()),
+        ("error", t.get_danger()),
+        ("kernel time", over(t.get_text_dim(), 0.85, console)),
+    ] {
+        text(&format!("console {name}"), ink, console);
+    }
+    shape(
+        "console clock",
+        over(t.get_text_dim(), 0.7, console),
+        console,
+    );
 
     let (container, on_container) = (t.get_accent_container(), t.get_accent_on_container());
     button("New VM", on_container, container);
@@ -674,21 +770,26 @@ fn assert_wcag_aa(t: &Theme, scheme: &str) {
     button("tonal", t.get_text(), t.get_surface_interactive());
     button("text", t.get_accent_primary(), t.get_surface_overlay());
     button("text", t.get_accent_primary(), t.get_surface_elevated());
-    button("danger", t.get_danger(), t.get_surface_base());
+    let delete = over(t.get_danger(), 0.24, base);
+    shape("pressed delete", t.get_danger(), delete);
+    let problem = over(t.get_danger(), 0.1, base);
+    text("problem", t.get_text(), problem);
+    shape("problem icon", t.get_danger(), problem);
     button("danger-filled", t.get_on_danger(), t.get_danger());
     text("error", t.get_danger(), t.get_surface_overlay());
     let stepper = over(t.get_text(), 0.2, t.get_surface_base());
     text("pressed stepper", t.get_text(), stepper);
 
-    for meter in [t.get_meter(), t.get_meter_paused(), t.get_meter_critical()] {
-        shape("meter", meter, t.get_surface_interactive());
-    }
-    shape(
-        "field border",
-        t.get_border_strong(),
-        t.get_surface_overlay(),
-    );
-    shape("field border", t.get_border_strong(), t.get_surface_base());
+    let border = t.get_border_strong();
+    shape("dialog field border", border, t.get_surface_overlay());
+    shape("card field border", border, elevated);
+    shape("field border", border, base);
+    let filter = over(border, 0.8, t.get_surface_sidebar());
+    shape("filter border", filter, t.get_surface_sidebar());
+
+    // Layers can be told apart: each is clearly lighter than the one below.
+    let layers = surfaces.map(|(_, surface)| theme::luminance(surface));
+    assert!(layers.is_sorted_by(|a, b| b > a), "{scheme}: {layers:?}");
 }
 
 fn themed_surfaces(t: &Theme) -> [Color; 7] {
@@ -720,7 +821,6 @@ fn the_fallback_theme_is_neutral_and_readable() {
         t.get_accent_container(),
         t.get_accent_on_container(),
         t.get_surface_selected(),
-        t.get_meter(),
     ]) {
         assert_eq!(cast(color), 0, "{color:?}");
     }
@@ -772,7 +872,6 @@ fn a_grey_accent_gives_the_fallback_theme() {
             t.get_accent_on_primary(),
             t.get_accent_container(),
             t.get_accent_on_container(),
-            t.get_meter(),
         ];
         themed_surfaces(&t)
             .into_iter()
@@ -827,7 +926,7 @@ impl App {
 }
 
 /// In the middle of the settings button, below the VM list.
-const SETTINGS_BUTTON: (f32, f32) = (32.0, 752.0);
+const SETTINGS_BUTTON: (f32, f32) = (238.0, 756.0);
 
 #[test]
 fn settings_open_from_the_sidebar() {
@@ -838,8 +937,8 @@ fn settings_open_from_the_sidebar() {
     app.press(Key::Escape);
     assert_eq!(app.ui.get_dialog(), Dialog::None);
 
-    // From the keyboard, it's the last stop, after "New VM" in the sidebar and in the empty window.
-    app.tab(3);
+    // From the keyboard it comes after the filter and "New VM", which is there twice.
+    app.tab(4);
     app.press(" ");
     assert_eq!(app.ui.get_dialog(), Dialog::Settings);
     assert!(!file.path().exists(), "nothing was changed");
@@ -850,7 +949,7 @@ fn the_settings_button_shows_its_name() {
     let app = App::start(true);
     // To the right of the button.
     let near = |frame: Frame| {
-        let pixels = (740..764).flat_map(|y| frame.row(y, 56..110));
+        let pixels = (746..766).flat_map(|y| frame.row(y, 266..320));
         pixels.map(|pixel| pixel.g).max().unwrap()
     };
     let before = near(app.draw());
@@ -928,7 +1027,7 @@ fn settings_work_with_the_mouse() {
     app.draw();
     let accent = |app: &App| app.ui.get_settings().accent;
     // The dialog is 512px wide inside. Its top doesn't move when it grows.
-    let (left, segments_y) = (334.0, 326.0);
+    let (left, segments_y) = (334.0, 322.0);
     app.click(left + 256.0, segments_y);
     assert_eq!(accent(&app), AccentSource::Neutral);
     app.click(left + 430.0, segments_y);
@@ -1016,4 +1115,268 @@ fn every_preset_is_readable() {
             assert!(ratio >= 4.5, "{name} on {other} is {ratio:.2}:1");
         }
     }
+}
+
+#[test]
+fn the_filter_narrows_the_list() {
+    let app = App::with_vms(vec![
+        vm("debian", VmStatus::Running),
+        vm("arch", VmStatus::Stopped),
+        vm("Debian-old", VmStatus::Stopped),
+    ]);
+    let matches = |app: &App| app.ui.get_matches().iter().collect::<Vec<_>>();
+    assert_eq!(matches(&app), [0, 1, 2]);
+    app.tab(2);
+    app.type_text("DEB");
+    assert_eq!(matches(&app), [0, 2]);
+    assert_eq!(app.ui.get_selected(), 0);
+
+    // The arrow keys and the mouse skip what isn't listed.
+    app.tab(1);
+    app.press(Key::DownArrow);
+    assert_eq!(app.ui.get_selected(), 2);
+    app.press(Key::UpArrow);
+    assert_eq!(app.ui.get_selected(), 0);
+    app.click(SECOND_ROW.0, SECOND_ROW.1);
+    assert_eq!(app.ui.get_selected(), 2);
+
+    // It goes on applying when the list changes, also to a VM's state.
+    app.ui.set_filter("running".into());
+    app.ui.invoke_filter_edited();
+    assert_eq!(matches(&app), [0]);
+    show_vms(
+        &app.ui,
+        vec![
+            vm("debian", VmStatus::Stopped),
+            vm("new", VmStatus::Running),
+        ],
+    );
+    assert_eq!(matches(&app), [1]);
+
+    // A new VM shows up even if it doesn't fit.
+    app.ui.invoke_reveal(0);
+    app.draw();
+    assert_eq!((app.ui.get_selected(), matches(&app)), (0, vec![0, 1]));
+    assert_eq!(app.ui.get_filter(), "");
+}
+
+#[test]
+fn escape_empties_the_filter() {
+    let app = App::with_vms(vec![vm("a", VmStatus::Stopped), vm("b", VmStatus::Stopped)]);
+    app.tab(2);
+    app.type_text("b");
+    assert_eq!(app.ui.get_matches().row_count(), 1);
+    app.press(Key::Escape);
+    assert_eq!(app.ui.get_filter(), "");
+    assert_eq!(app.ui.get_matches().row_count(), 2);
+}
+
+/// In the middle of the tabs under the header.
+const TABS: [(f32, f32); 3] = [(334.0, 107.0), (450.0, 107.0), (566.0, 107.0)];
+
+#[test]
+fn tabs_switch_the_page() {
+    let app = App::with_vms(vec![vm("a", VmStatus::Stopped)]);
+    let clicked = [2, 1, 0].map(|index: usize| {
+        app.click(TABS[index].0, TABS[index].1);
+        app.ui.get_tab()
+    });
+    assert_eq!(clicked, [Tab::Hardware, Tab::Console, Tab::Overview]);
+
+    // Start and Delete come first. Then the tabs are a single stop, with the arrow keys inside.
+    app.tab(TOOLBAR + 3);
+    app.press(Key::RightArrow);
+    assert_eq!(app.ui.get_tab(), Tab::Console);
+    app.press(Key::RightArrow);
+    app.press(Key::RightArrow);
+    assert_eq!(app.ui.get_tab(), Tab::Hardware);
+    app.press(Key::LeftArrow);
+    assert_eq!(app.ui.get_tab(), Tab::Console);
+}
+
+fn configured(name: &str, status: VmStatus) -> VmView {
+    VmView {
+        cpu_cores: 2,
+        memory_mib: 2048,
+        disk_gib: 20,
+        ..vm(name, status)
+    }
+}
+
+/// Opens the Hardware tab from the keyboard, so that the tabs have focus.
+fn open_hardware(vms: Vec<VmView>) -> App {
+    let app = App::with_vms(vms);
+    app.tab(TOOLBAR + 3);
+    app.press(Key::RightArrow);
+    app.press(Key::RightArrow);
+    assert_eq!(app.ui.get_tab(), Tab::Hardware);
+    app
+}
+
+#[test]
+fn hardware_can_be_changed_while_a_vm_is_off() {
+    let app = open_hardware(vec![configured("a", VmStatus::Stopped)]);
+    // Past the name, to the CPUs.
+    app.tab(2);
+    app.press(Key::Return);
+    assert_eq!(app.take_requests(), [], "nothing to save yet");
+    app.press(Key::UpArrow);
+    app.press(Key::Return);
+    let changes = Changes {
+        cpu_cores: Some(3),
+        ..Default::default()
+    };
+    assert_eq!(app.take_requests(), [Request::Update("a".into(), changes)]);
+
+    // Usage and other news don't undo what's being typed, but a new configuration does.
+    show_vms(
+        &app.ui,
+        vec![VmView {
+            console: Feed::Live,
+            ..configured("a", VmStatus::Stopped)
+        }],
+    );
+    app.draw();
+    assert_eq!(app.ui.get_hardware().cpu_cores, "3");
+    show_vms(
+        &app.ui,
+        vec![VmView {
+            cpu_cores: 4,
+            ..configured("a", VmStatus::Stopped)
+        }],
+    );
+    assert_eq!(app.ui.get_hardware().cpu_cores, "4");
+}
+
+#[test]
+fn wrong_hardware_is_not_saved() {
+    let vms = vec![
+        configured("a", VmStatus::Stopped),
+        configured("b", VmStatus::Stopped),
+    ];
+    let app = open_hardware(vms);
+    let mut form = app.ui.get_hardware();
+    form.name = "B".into();
+    app.ui.set_hardware(form);
+    app.draw();
+    app.tab(1);
+    app.press(Key::Return);
+    assert_eq!(app.take_requests(), []);
+
+    // Another VM brings its own values.
+    app.ui.set_selected(1);
+    app.draw();
+    assert_eq!(app.ui.get_hardware().name, "b");
+}
+
+#[test]
+fn hardware_is_read_only_while_a_vm_runs() {
+    let app = open_hardware(vec![configured("a", VmStatus::Running)]);
+    let mut form = app.ui.get_hardware();
+    form.cpu_cores = "3".into();
+    app.ui.set_hardware(form);
+    app.draw();
+    // No field comes after the tabs, only the settings button. Then it starts over with "New VM".
+    app.tab(2);
+    app.press(" ");
+    assert_eq!(app.ui.get_dialog(), Dialog::NewVm);
+    assert_eq!(app.take_requests(), []);
+}
+
+fn console_of(lines: &[&str]) -> ModelRc<ConsoleLine> {
+    let lines = lines.iter().map(|text| ConsoleLine {
+        time: "10:00:00".into(),
+        text: (*text).into(),
+        ..Default::default()
+    });
+    ModelRc::new(VecModel::from_iter(lines))
+}
+
+#[test]
+fn the_console_can_be_copied_and_cleared() {
+    let app = App::with_vms(vec![VmView {
+        console_lines: console_of(&["one", "two"]),
+        ..vm("a", VmStatus::Stopped)
+    }]);
+    app.tab(TOOLBAR + 3);
+    app.press(Key::RightArrow);
+    assert_eq!(app.ui.get_tab(), Tab::Console);
+    // Past the switch for automatic scrolling.
+    app.tab(2);
+    app.press(" ");
+    assert_eq!(*app.clipboard.borrow(), "10:00:00  one\n10:00:00  two\n");
+    app.tab(1);
+    app.press(" ");
+    assert_eq!(app.take_requests(), [Request::ClearConsole("a".into())]);
+}
+
+/// The lowest line is brighter than the background if the console has scrolled to it.
+#[test]
+fn the_console_follows_new_output_until_told_not_to() {
+    let lines = Rc::new(VecModel::<ConsoleLine>::default());
+    let app = App::with_vms(vec![VmView {
+        console_lines: lines.clone().into(),
+        ..vm("a", VmStatus::Running)
+    }]);
+    app.ui.set_tab(Tab::Console);
+    app.draw();
+    let write = |text: &str, times: usize| {
+        for _ in 0..times {
+            lines.push(ConsoleLine {
+                text: text.into(),
+                ..Default::default()
+            });
+        }
+        app.draw();
+        app.draw()
+    };
+    let bright = |frame: &Frame| {
+        let pixels = (700..750).flat_map(|y| frame.row(y, 380..440));
+        pixels.map(|pixel| pixel.g).max().unwrap() > 128
+    };
+    assert!(!bright(&write("", 100)));
+    assert!(bright(&write("MMMMMMMM", 2)), "follows");
+
+    // A turn of the wheel up, and it stays where it is.
+    app.window.dispatch_event(WindowEvent::PointerScrolled {
+        position: LogicalPosition::new(700.0, 500.0),
+        delta_x: 0.0,
+        delta_y: 300.0,
+    });
+    assert!(!bright(&app.draw()));
+    assert!(!bright(&write("MMMMMMMM", 2)), "stays");
+
+    // The switch goes back to the end.
+    app.click(1040.0, 172.0);
+    app.draw();
+    assert!(bright(&app.draw()), "follows again");
+}
+
+#[test]
+fn problems_show_up_until_they_are_dismissed() {
+    let app = App::with_vms(vec![vm("a", VmStatus::Stopped)]);
+    // Where the toast's border and background are, away from any text.
+    let corner = |frame: Frame| frame.brightness(780, 750);
+    let without = corner(app.draw());
+    app.ui.set_notice(Notice {
+        title: "Couldn't start a".into(),
+        message: "KVM isn't available.".into(),
+        hint: "".into(),
+        code: "KVM_UNAVAILABLE".into(),
+    });
+    app.frame(0);
+    let during = corner(app.frame(50));
+    let shown = corner(app.frame(SETTLED));
+    assert_between("the toast", without, during, shown);
+    assert!(!app.window.has_active_animations());
+
+    // It doesn't cover up what can be done about it.
+    app.tab(TOOLBAR + 1);
+    app.press(" ");
+    assert_eq!(app.take_requests(), [Request::Start("a".into())]);
+
+    // Its button is in the upper right corner.
+    app.click(1134.0, 702.0);
+    assert_eq!(app.ui.get_notice(), Notice::default());
+    assert_eq!(corner(app.draw()), without);
 }

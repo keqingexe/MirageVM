@@ -1,22 +1,33 @@
-//! The one place where the UI meets `vm-core`.
+//! The one place where the UI meets `vm-core`. No other file names the types in `API_SPEC.md`.
 //!
-//! This file translates between the Slint display types in `ui/types.slint` and `vm-core`
-//! (`backend/`):
+//! [`connect`] opens the backend. From then on a worker thread owns it, because a call can take a while:
+//! stopping a VM waits for its vCPU, and looking at the host's disks waits for the disks. The worker
+//! receives a [`Request`] or a console event, does what's needed, and sends an [`Update`] to the UI
+//! thread, where [`apply`] shows it.
 //!
-//! * [`Backend::open`] initializes `vm_core::VmManager` and exposes a non-blocking [`Handler`].
-//! * [`Backend::attach`] loads the initial persisted VM list and polls live usage & serial
-//!   console output into the window through [`crate::show_vms`].
-//! * Every mutating request runs on a worker thread so disk creation or vCPU teardown never
-//!   stalls the Slint event loop.
+//! Console output is pushed by the backend. Usage has to be asked for, once a second and only while a VM
+//! is active. With all VMs stopped the worker sleeps, except for a look at the host now and then.
 
-use std::sync::Arc;
-use std::time::Duration;
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread;
+use std::time::{Duration, Instant};
 
-use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use uuid::Uuid;
-use vm_core::{ConsoleStreamKind, CreateVmRequest, LogLevel, VmManager, VmState, VmSummary};
+use vm_core::{
+    ConsoleEvent, ConsoleStreamKind, CreateVmRequest, HostResources, KvmStatus, LogLevel,
+    UpdateVmRequest, VmError, VmManager, VmMetrics, VmState, VmSummary,
+};
 
-use crate::{AppWindow, Feed, VmStatus, VmView, new_vm::NewVm, show_vms};
+use crate::chart::{self, chart};
+use crate::console::{self, Entry, Level, Source};
+use crate::new_vm::{Changes, NewVm};
+use crate::{
+    AppWindow, ConsoleLine, Feed, HostView, Notice, Pending, VmStatus, VmView, clock, guest,
+    show_vms,
+};
 
 /// Something the user asked for. The strings are [`crate::VmView::id`]s.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,187 +38,596 @@ pub enum Request {
     Stop(String),
     Delete(String),
     Create(NewVm),
+    /// Only for a VM that isn't active.
+    Update(String, Changes),
+    ClearConsole(String),
 }
 
 /// Receives requests on the UI thread, so it must not block.
 pub type Handler = Box<dyn Fn(&AppWindow, Request)>;
 
-/// Live connection to `vm-core`.
-#[derive(Clone)]
+/// What `vm-core` accepts or stores but doesn't act on yet, or has no notion of. The Hardware tab says
+/// so instead of offering controls that do nothing.
+pub const PENDING: [(&str, &str); 6] = [
+    (
+        "Booting from the ISO or disk",
+        "Both are saved with the VM. It still runs a built-in serial test instead.",
+    ),
+    (
+        "More than one vCPU",
+        "The number is saved, but only the first vCPU runs.",
+    ),
+    ("Network adapter", "vm-core has no network devices yet."),
+    (
+        "Graphics",
+        "The guest's display only repeats its serial output so far.",
+    ),
+    (
+        "Keyboard and mouse",
+        "vm-core accepts input, but it doesn't reach the guest yet.",
+    ),
+    ("Firmware", "BIOS and UEFI aren't available yet."),
+];
+
+/// How often to ask for usage while a VM is active.
+const USAGE_INTERVAL: Duration = Duration::from_secs(1);
+/// How often to look at the host's memory, storage and KVM.
+const HOST_INTERVAL: Duration = Duration::from_secs(15);
+/// The shortest time between two updates, however fast a guest writes.
+const FRAME: Duration = Duration::from_millis(16);
+
+enum Message {
+    Request(Request),
+    Console(String, ConsoleEvent),
+}
+
+/// An open backend that isn't attached to a window yet.
 pub struct Backend {
-    manager: Arc<VmManager>,
+    manager: VmManager,
+    sender: Sender<Message>,
+    messages: Receiver<Message>,
+}
+
+/// Opens the backend in its default directory. The error is a message for the user.
+pub fn connect() -> Result<Backend, String> {
+    Backend::open(None)
 }
 
 impl Backend {
-    /// Opens the local `vm-core` manager (defaulting to `$XDG_DATA_HOME/miragevm`).
-    pub fn open() -> Option<Self> {
-        match VmManager::new(None) {
-            Ok(manager) => Some(Self {
-                manager: Arc::new(manager),
-            }),
-            Err(err) => {
-                eprintln!("miragevm: failed to open vm-core backend: {err}");
-                None
-            }
-        }
-    }
-
-    /// Returns a non-blocking UI request handler backed by `vm-core`.
-    pub fn handler(&self) -> Handler {
-        let manager = Arc::clone(&self.manager);
-        Box::new(move |ui: &AppWindow, request: Request| {
-            let manager = Arc::clone(&manager);
-            let ui_weak = ui.as_weak();
-
-            std::thread::spawn(move || {
-                let result: vm_core::Result<()> = match request {
-                    Request::Create(new) => manager
-                        .create_vm(CreateVmRequest {
-                            name: new.name,
-                            vcpu_count: new.cpu_cores,
-                            memory_mb: u64::from(new.memory_mib),
-                            disk_size_gb: u64::from(new.disk_gib),
-                            iso_path: new.iso_path.map(|p| p.to_string_lossy().into_owned()),
-                        })
-                        .map(|_| ()),
-                    Request::Start(id) => parse_id(&id).and_then(|u| manager.start_vm(u)).map(|_| ()),
-                    Request::Pause(id) => parse_id(&id).and_then(|u| manager.pause_vm(u)).map(|_| ()),
-                    Request::Stop(id) => parse_id(&id).and_then(|u| manager.stop_vm(u)).map(|_| ()),
-                    Request::Delete(id) => parse_id(&id).and_then(|u| manager.delete_vm(u)),
-                };
-
-                if let Err(err) = result {
-                    eprintln!("miragevm: backend request failed: {err}");
-                }
-
-                let _ = ui_weak.upgrade_in_event_loop(move |ui| {
-                    show_vms(&ui, snapshot_vms(&manager));
-                });
-            });
+    pub fn open(data_dir: Option<PathBuf>) -> Result<Self, String> {
+        let manager = VmManager::new(data_dir).map_err(|error| explain(&error))?;
+        let (sender, messages) = mpsc::channel();
+        Ok(Self {
+            manager,
+            sender,
+            messages,
         })
     }
 
-    /// Populates the initial VM list and starts a periodic timer that refreshes live
-    /// resource usage and COM1 (`0x3f8`) serial console output.
-    ///
-    /// Keep the returned [`Timer`] alive for the lifetime of the window.
-    pub fn attach(&self, ui: &AppWindow) -> Timer {
-        show_vms(ui, snapshot_vms(&self.manager));
-
-        let timer = Timer::default();
-        let manager = Arc::clone(&self.manager);
-        let ui_weak = ui.as_weak();
-        timer.start(TimerMode::Repeated, Duration::from_millis(500), move || {
-            if let Some(ui) = ui_weak.upgrade() {
-                show_vms(&ui, snapshot_vms(&manager));
-            }
-        });
-        timer
+    pub fn handler(&self) -> Handler {
+        let sender = self.sender.clone();
+        Box::new(move |_, request| {
+            // This only fails once the worker is gone, and it outlives the window.
+            let _ = sender.send(Message::Request(request));
+        })
     }
-}
 
-/// Connects to the backend, or returns `None` if initialization fails.
-pub fn connect() -> Option<Handler> {
-    Backend::open().map(|b| b.handler())
-}
-
-fn parse_id(id: &str) -> vm_core::Result<Uuid> {
-    Uuid::parse_str(id)
-        .map_err(|e| vm_core::VmError::InvalidConfig(format!("invalid VM id '{id}': {e}")))
-}
-
-fn snapshot_vms(manager: &VmManager) -> Vec<VmView> {
-    manager
-        .list_vms()
-        .into_iter()
-        .map(|summary| to_vm_view(manager, summary))
-        .collect()
-}
-
-fn to_vm_view(manager: &VmManager, summary: VmSummary) -> VmView {
-    let vm_id = summary.config.id;
-    let status = match summary.state {
-        VmState::Running => VmStatus::Running,
-        VmState::Paused => VmStatus::Paused,
-        VmState::Stopped | VmState::Error => VmStatus::Stopped,
-    };
-
-    let (usage, cpu_percent, memory_used_mib) = match manager.vm_metrics(vm_id) {
-        Ok(metrics) if matches!(summary.state, VmState::Running | VmState::Paused) => {
-            let normalized_cpu =
-                (metrics.estimated_cpu_usage_percent / (metrics.vcpu_count.max(1) as f32))
-                    .clamp(0.0, 100.0);
-            (
-                Feed::Live,
-                normalized_cpu,
-                metrics.estimated_memory_used_mb as i32,
-            )
+    /// Shows the backend's VMs in this window, and keeps it up to date for as long as it's open.
+    pub fn attach(self, ui: &AppWindow) {
+        let weak = ui.as_weak();
+        let publish = move |update| weak.upgrade_in_event_loop(|ui| apply(&ui, update)).is_ok();
+        if let Some(first) = self.spawn(publish) {
+            apply(ui, first);
         }
-        _ => (Feed::Waiting, 0.0, 0),
-    };
+    }
 
-    let lines = collect_console_lines(manager, vm_id);
-    let console = if lines.is_empty() {
-        Feed::Waiting
-    } else {
-        Feed::Live
-    };
-
-    VmView {
-        id: vm_id.to_string().into(),
-        name: summary.config.name.into(),
-        status,
-        cpu_cores: summary.config.vcpu_count as i32,
-        memory_mib: summary.config.memory_mb as i32,
-        disk_gib: summary.config.disk_size_gb as i32,
-        iso_path: summary.config.iso_path.unwrap_or_default().into(),
-        usage,
-        cpu_percent,
-        memory_used_mib,
-        console,
-        console_lines: ModelRc::new(VecModel::from(lines)),
+    /// Starts the worker. It stops when `publish` returns false. The first update is returned, so
+    /// that a new window starts out with its VMs.
+    pub fn spawn(self, publish: impl Fn(Update) -> bool + Send + 'static) -> Option<Update> {
+        let mut worker = Worker {
+            manager: self.manager,
+            sender: self.sender,
+            messages: self.messages,
+            vms: HashMap::new(),
+            utc_offset: clock::utc_offset(),
+        };
+        let first = worker.report(Update::default());
+        let thread = thread::Builder::new().name("mirage-backend".into());
+        thread.spawn(move || worker.run(publish)).ok()?;
+        Some(first)
     }
 }
 
-fn collect_console_lines(manager: &VmManager, vm_id: Uuid) -> Vec<SharedString> {
-    let Ok(events) = manager.get_console_events(vm_id, None, Some(500)) else {
-        return Vec::new();
-    };
+/// News for the window.
+#[derive(Default)]
+pub struct Update {
+    vms: Vec<Report>,
+    host: Option<(HostResources, KvmStatus)>,
+    console: Vec<(String, Vec<Entry>)>,
+    cleared: Vec<String>,
+    notice: Option<Notice>,
+    /// The VM to select, because it was just created.
+    select: Option<String>,
+    utc_offset: i64,
+}
 
-    let mut out = Vec::new();
-    for ev in events {
-        match ev.kind {
-            ConsoleStreamKind::Serial => {
-                for line in ev.data.lines() {
-                    let clean = line.trim_end_matches('\r');
-                    if !clean.is_empty() {
-                        out.push(SharedString::from(clean));
+/// Everything about one VM except its console.
+struct Report {
+    summary: VmSummary,
+    /// Only while it's active.
+    metrics: Option<VmMetrics>,
+    cpu: Vec<f32>,
+    memory: Vec<f32>,
+}
+
+/// What the worker remembers about a VM.
+struct Watched {
+    /// The newest event that was already in the console when the worker started to listen.
+    known_seq: u64,
+    state: VmState,
+    /// The last minute, from 0 to 1.
+    cpu: VecDeque<f32>,
+    memory: VecDeque<f32>,
+}
+
+struct Worker {
+    manager: VmManager,
+    sender: Sender<Message>,
+    messages: Receiver<Message>,
+    vms: HashMap<String, Watched>,
+    utc_offset: i64,
+}
+
+impl Worker {
+    fn run(mut self, publish: impl Fn(Update) -> bool) {
+        let mut next_usage = Instant::now();
+        let mut next_host = Instant::now();
+        loop {
+            let is_active = |vm: &Watched| matches!(vm.state, VmState::Running | VmState::Paused);
+            let wake = if self.vms.values().any(is_active) {
+                next_usage.min(next_host)
+            } else {
+                next_host
+            };
+            let wait = wake.saturating_duration_since(Instant::now());
+            let mut update = Update::default();
+            match self.messages.recv_timeout(wait) {
+                Ok(message) => {
+                    self.handle(message, &mut update);
+                    // Whatever else is waiting goes into the same update.
+                    while let Ok(message) = self.messages.try_recv() {
+                        self.handle(message, &mut update);
                     }
                 }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
             }
-            ConsoleStreamKind::SystemLog => {
-                let tag = match ev.level.unwrap_or(LogLevel::Info) {
-                    LogLevel::Debug => "DEBUG",
-                    LogLevel::Info => "INFO",
-                    LogLevel::Warn => "WARN",
-                    LogLevel::Error => "ERROR",
-                };
-                out.push(SharedString::from(format!("[{tag}] {}", ev.data)));
+            let now = Instant::now();
+            if now >= next_usage {
+                next_usage = now + USAGE_INTERVAL;
+                self.sample();
+            }
+            if now >= next_host {
+                next_host = now + HOST_INTERVAL;
+                update.host = Some((self.manager.host_resources(), self.manager.check_kvm()));
+            }
+            if !publish(self.report(update)) {
+                return;
+            }
+            thread::sleep(FRAME);
+        }
+    }
+
+    fn handle(&mut self, message: Message, update: &mut Update) {
+        match message {
+            Message::Console(id, event) => {
+                // Without an entry it's the last words of a VM that was deleted.
+                if self.vms.get(&id).is_some_and(|vm| event.seq > vm.known_seq) {
+                    let entry = self.entry(event);
+                    push_console(update, id, [entry]);
+                }
+            }
+            Message::Request(request) => {
+                match self.carry_out(request, update) {
+                    Some(notice) => update.notice = Some(notice),
+                    // A request that works out takes the last problem off the screen.
+                    None => drop(update.notice.get_or_insert_default()),
+                }
             }
         }
     }
-    out
+
+    /// Returns what to tell the user if it didn't work.
+    fn carry_out(&mut self, request: Request, update: &mut Update) -> Option<Notice> {
+        let manager = &self.manager;
+        let (action, name, result) = match request {
+            Request::Create(vm) => {
+                let result = manager.create_vm(CreateVmRequest {
+                    name: vm.name.clone(),
+                    vcpu_count: vm.cpu_cores,
+                    memory_mb: vm.memory_mib.into(),
+                    disk_size_gb: vm.disk_gib.into(),
+                    iso_path: vm.iso_path.map(|path| path.to_string_lossy().into_owned()),
+                });
+                let result = result.map(|vm| update.select = Some(vm.config.id.to_string()));
+                ("create", vm.name, result)
+            }
+            Request::Start(id) => {
+                let vm = self.find(&id)?;
+                let result = manager.start_vm(vm.config.id).map(drop);
+                let action = if vm.state == VmState::Paused {
+                    "resume"
+                } else {
+                    "start"
+                };
+                (
+                    action,
+                    vm.config.name,
+                    unless_already(VmState::Running, result),
+                )
+            }
+            Request::Pause(id) => {
+                let vm = self.find(&id)?;
+                let result = manager.pause_vm(vm.config.id).map(drop);
+                (
+                    "pause",
+                    vm.config.name,
+                    unless_already(VmState::Paused, result),
+                )
+            }
+            Request::Stop(id) => {
+                let vm = self.find(&id)?;
+                (
+                    "stop",
+                    vm.config.name,
+                    manager.stop_vm(vm.config.id).map(drop),
+                )
+            }
+            Request::Delete(id) => {
+                let vm = self.find(&id)?;
+                ("delete", vm.config.name, manager.delete_vm(vm.config.id))
+            }
+            Request::Update(id, changes) => {
+                let vm = self.find(&id)?;
+                let result = manager.update_vm(
+                    vm.config.id,
+                    UpdateVmRequest {
+                        name: changes.name,
+                        vcpu_count: changes.cpu_cores,
+                        memory_mb: changes.memory_mib.map(u64::from),
+                        disk_size_gb: changes.disk_gib.map(u64::from),
+                        // An empty path detaches the ISO.
+                        iso_path: changes.iso_path.map(|path| {
+                            path.map_or(String::new(), |path| path.to_string_lossy().into_owned())
+                        }),
+                    },
+                );
+                ("change", vm.config.name, result.map(drop))
+            }
+            Request::ClearConsole(id) => {
+                let vm = self.find(&id)?;
+                let result = manager.clear_console(vm.config.id);
+                if result.is_ok() {
+                    update.console.retain(|(other, _)| *other != id);
+                    update.cleared.push(id);
+                }
+                ("clear the console of", vm.config.name, result)
+            }
+        };
+        let error = result.err()?;
+        let hint = match error {
+            VmError::KvmUnavailable(_) => manager.check_kvm().hint,
+            _ => None,
+        };
+        Some(Notice {
+            title: slint::format!("Couldn't {action} {name}"),
+            message: explain(&error).into(),
+            hint: plain(hint).into(),
+            code: error.code().into(),
+        })
+    }
+
+    /// `None` if the VM is gone, and then there's nothing left to do to it.
+    fn find(&self, id: &str) -> Option<VmSummary> {
+        self.manager.get_vm(Uuid::parse_str(id).ok()?).ok()
+    }
+
+    /// Adds the present state of every VM to the update.
+    fn report(&mut self, mut update: Update) -> Update {
+        let summaries = self.manager.list_vms();
+        let ids: Vec<String> = summaries
+            .iter()
+            .map(|vm| vm.config.id.to_string())
+            .collect();
+        self.vms.retain(|id, _| ids.contains(id));
+        update.utc_offset = self.utc_offset;
+        for (id, summary) in ids.into_iter().zip(summaries) {
+            if !self.vms.contains_key(&id) {
+                self.listen(&id, &summary, &mut update);
+            }
+            let Some(vm) = self.vms.get_mut(&id) else {
+                continue;
+            };
+            if summary.state == VmState::Error && vm.state != VmState::Error {
+                update.notice = Some(Notice {
+                    title: slint::format!("{} ran into an error", summary.config.name),
+                    message: summary.last_error.clone().unwrap_or_default().into(),
+                    hint: SharedString::new(),
+                    code: "HYPERVISOR_ERROR".into(),
+                });
+            }
+            vm.state = summary.state;
+            let is_active = matches!(summary.state, VmState::Running | VmState::Paused);
+            if !is_active {
+                vm.cpu.clear();
+                vm.memory.clear();
+            }
+            let metrics = is_active.then(|| self.manager.vm_metrics(summary.config.id).ok());
+            update.vms.push(Report {
+                metrics: metrics.flatten(),
+                cpu: vm.cpu.iter().copied().collect(),
+                memory: vm.memory.iter().copied().collect(),
+                summary,
+            });
+        }
+        update
+    }
+
+    /// Follows the console of a VM that's new to the worker.
+    fn listen(&mut self, id: &str, summary: &VmSummary, update: &mut Update) {
+        let vm_id = summary.config.id;
+        // In this order nothing gets lost in between. What arrives twice has a known number.
+        let live = self.manager.subscribe_console(vm_id);
+        let past = self.manager.get_console_events(vm_id, None, None);
+        let past = past.unwrap_or_default();
+        let watched = Watched {
+            known_seq: past.last().map_or(0, |event| event.seq),
+            state: summary.state,
+            cpu: VecDeque::new(),
+            memory: VecDeque::new(),
+        };
+        self.vms.insert(id.into(), watched);
+        let past: Vec<Entry> = past.into_iter().map(|event| self.entry(event)).collect();
+        push_console(update, id.into(), past);
+
+        let Ok(live) = live else { return };
+        let (id, sender) = (id.to_owned(), self.sender.clone());
+        // Sleeps until there's output, and ends when the VM is deleted.
+        let thread = thread::Builder::new().name("mirage-console".into());
+        let _ = thread.spawn(move || {
+            for event in live {
+                if sender.send(Message::Console(id.clone(), event)).is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// Adds the present usage of every running VM to its charts.
+    fn sample(&mut self) {
+        for summary in self.manager.list_vms() {
+            let id = summary.config.id;
+            let Some(vm) = self.vms.get_mut(&id.to_string()) else {
+                continue;
+            };
+            if summary.state != VmState::Running {
+                continue;
+            }
+            if let Ok(metrics) = self.manager.vm_metrics(id) {
+                push_sample(&mut vm.cpu, cpu_share(&metrics));
+                push_sample(&mut vm.memory, memory_share(&metrics));
+            }
+        }
+    }
+
+    fn entry(&self, event: ConsoleEvent) -> Entry {
+        let source = match (event.kind, event.level) {
+            (ConsoleStreamKind::Serial, _) => Source::Serial,
+            (ConsoleStreamKind::SystemLog, level) => Source::Log(match level {
+                Some(LogLevel::Debug) => Level::Debug,
+                Some(LogLevel::Info) | None => Level::Info,
+                Some(LogLevel::Warn) => Level::Warning,
+                Some(LogLevel::Error) => Level::Error,
+            }),
+        };
+        Entry {
+            time: clock::time_of_day(event.timestamp.timestamp(), self.utc_offset),
+            source,
+            text: event.data,
+        }
+    }
 }
 
-#[cfg(test)]
-mod tests {
-    use vm_core::VmManager;
-
-    #[test]
-    fn vm_ui_links_against_vm_core() {
-        let dir = std::env::temp_dir().join("miragevm-ui-smoke");
-        let manager = VmManager::new(Some(dir.clone())).unwrap();
-        let _ = manager.check_kvm();
-        let _ = std::fs::remove_dir_all(&dir);
+fn push_console(update: &mut Update, id: String, entries: impl IntoIterator<Item = Entry>) {
+    match update.console.iter_mut().find(|(other, _)| *other == id) {
+        Some((_, known)) => known.extend(entries),
+        None => update.console.push((id, entries.into_iter().collect())),
     }
+}
+
+fn push_sample(samples: &mut VecDeque<f32>, sample: f32) {
+    samples.push_back(sample);
+    if samples.len() > chart::SAMPLES {
+        samples.pop_front();
+    }
+}
+
+/// From 0 to 1. The backend counts 100% for each vCPU.
+fn cpu_share(metrics: &VmMetrics) -> f32 {
+    metrics.estimated_cpu_usage_percent / 100.0 / metrics.vcpu_count.max(1) as f32
+}
+
+fn memory_share(metrics: &VmMetrics) -> f32 {
+    metrics.estimated_memory_used_mb as f32 / metrics.allocated_memory_mb.max(1) as f32
+}
+
+/// A second click on Start, before the window has caught up, isn't worth an error.
+fn unless_already(wanted: VmState, result: Result<(), VmError>) -> Result<(), VmError> {
+    match result {
+        Err(VmError::InvalidState { current_state, .. }) if current_state == wanted.to_string() => {
+            Ok(())
+        }
+        other => other,
+    }
+}
+
+/// `vm-core`'s own messages contain ids and field names, which mean nothing to the user.
+fn explain(error: &VmError) -> String {
+    match error {
+        VmError::VmNotFound(_) => "This VM doesn't exist any more.".into(),
+        VmError::VmNameConflict(name) => format!("There's already a VM called “{name}”."),
+        VmError::InvalidState { current_state, .. } => {
+            format!(
+                "That isn't possible while it's {}.",
+                current_state.to_lowercase()
+            )
+        }
+        VmError::KvmUnavailable(reason) => format!("KVM isn't available: {reason}."),
+        VmError::InvalidConfig(reason) | VmError::Hypervisor(reason) | VmError::Storage(reason) => {
+            reason.clone()
+        }
+        VmError::Io(error) => error.to_string(),
+        VmError::Serialization(error) => format!("The list of VMs (vms.json) is damaged: {error}"),
+    }
+}
+
+/// The backend's hints mark commands with backticks, as in Markdown.
+fn plain(hint: Option<String>) -> String {
+    hint.unwrap_or_default().replace('`', "")
+}
+
+/// Shows an update. Runs on the UI thread.
+pub fn apply(ui: &AppWindow, update: Update) {
+    let shown = ui.get_vms();
+    let vms = update.vms.into_iter().map(|report| {
+        let id = report.summary.config.id.to_string();
+        // A console stays the same model for as long as its VM exists, and lines are added to it.
+        let lines = shown.iter().find(|vm| vm.id == id.as_str());
+        let lines = lines.map_or_else(
+            || ModelRc::new(VecModel::<ConsoleLine>::default()),
+            |vm| vm.console_lines,
+        );
+        view(report, id, lines, update.utc_offset)
+    });
+    show_vms(ui, vms.collect());
+
+    let console_of = |id: &str| {
+        let vm = ui.get_vms().iter().find(|vm| vm.id == id);
+        vm.map(|vm| vm.console_lines)
+    };
+    let edit = |id: &str, change: &dyn Fn(&VecModel<ConsoleLine>)| {
+        let lines = console_of(id);
+        let lines = lines
+            .as_ref()
+            .and_then(|lines| lines.as_any().downcast_ref());
+        if let Some(lines) = lines {
+            change(lines);
+        }
+    };
+    for id in &update.cleared {
+        edit(id, &|lines| lines.set_vec([]));
+    }
+    for (id, entries) in &update.console {
+        edit(id, &|lines| console::append(lines, entries.clone()));
+    }
+
+    if let Some(id) = update.select
+        && let Some(index) = ui.get_vms().iter().position(|vm| vm.id == id.as_str())
+    {
+        ui.invoke_reveal(index as i32);
+    }
+    if let Some((host, kvm)) = update.host {
+        ui.set_host(host_view(host, kvm));
+    }
+    if let Some(notice) = update.notice {
+        ui.set_notice(notice);
+    }
+}
+
+fn view(report: Report, id: String, lines: ModelRc<ConsoleLine>, utc_offset: i64) -> VmView {
+    let Report {
+        summary, metrics, ..
+    } = report;
+    let config = summary.config;
+    let shift = Duration::from_secs(utc_offset.unsigned_abs());
+    let created = if utc_offset < 0 {
+        config.created_at - shift
+    } else {
+        config.created_at + shift
+    };
+    let iso_path = config.iso_path.unwrap_or_default();
+    let metric = |get: fn(&VmMetrics) -> u64| to_int(metrics.as_ref().map_or(0, get));
+    VmView {
+        id: id.into(),
+        guest: guest::guess(&config.name, &iso_path),
+        name: config.name.into(),
+        status: match summary.state {
+            VmState::Stopped => VmStatus::Stopped,
+            VmState::Running => VmStatus::Running,
+            VmState::Paused => VmStatus::Paused,
+            VmState::Error => VmStatus::Error,
+        },
+        problem: summary.last_error.unwrap_or_default().into(),
+        cpu_cores: to_int(config.vcpu_count.into()),
+        memory_mib: to_int(config.memory_mb),
+        disk_gib: to_int(config.disk_size_gb),
+        disk_path: config.disk_path.to_string_lossy().as_ref().into(),
+        iso_path: iso_path.into(),
+        created: slint::format!("{}", created.format("%-d %b %Y, %H:%M")),
+        usage: if metrics.is_some() {
+            Feed::Live
+        } else {
+            Feed::Waiting
+        },
+        cpu_percent: metrics.as_ref().map_or(0.0, cpu_share) * 100.0,
+        cpu_chart: chart(&report.cpu),
+        memory_used_mib: metric(|metrics| metrics.estimated_memory_used_mb),
+        memory_chart: chart(&report.memory),
+        uptime_seconds: metric(|metrics| metrics.uptime_seconds),
+        serial_bytes: metric(|metrics| metrics.serial_bytes_emitted),
+        io_exits: metric(|metrics| metrics.io_exits),
+        console: Feed::Live,
+        console_lines: lines,
+    }
+}
+
+fn host_view(host: HostResources, kvm: KvmStatus) -> HostView {
+    let extension = match kvm.cpu_virtualization_flag.as_deref() {
+        Some("vmx") => " · Intel VT-x",
+        Some("svm") => " · AMD-V",
+        _ => "",
+    };
+    HostView {
+        known: true,
+        system: host.os_version.into(),
+        kernel: host.kernel_version.into(),
+        processor: host.cpu_brand.into(),
+        threads: to_int(host.cpu_logical_cores as u64),
+        // `vm-core` runs in this process, so this is what it was built for too.
+        architecture: std::env::consts::ARCH.into(),
+        memory_used_mib: to_int(host.memory_used_mb),
+        memory_total_mib: to_int(host.memory_total_mb),
+        disk_free_gib: to_int(host.disk_available_gb),
+        disk_total_gib: to_int(host.disk_total_gb),
+        kvm_available: kvm.available,
+        kvm: match kvm.api_version {
+            Some(version) if kvm.available => slint::format!("API {version}{extension}"),
+            _ => kvm.error_message.unwrap_or_default().into(),
+        },
+        kvm_hint: plain(kvm.hint).into(),
+    }
+}
+
+/// Slint only has 32-bit integers.
+fn to_int(value: u64) -> i32 {
+    i32::try_from(value).unwrap_or(i32::MAX)
+}
+
+/// What the Hardware tab lists as not available yet.
+pub fn pending() -> ModelRc<Pending> {
+    let pending = PENDING.map(|(name, note)| Pending {
+        name: name.into(),
+        note: note.into(),
+    });
+    ModelRc::new(VecModel::from(pending.to_vec()))
 }

@@ -1,22 +1,76 @@
 import { ListView } from "std-widgets.slint";
-import { Theme } from "theme.slint";
-import { Feed, VmStatus, VmView } from "types.slint";
-import { Button, ButtonKind, Icon, ScrollThumb } from "widgets.slint";
+import { Motion, Theme } from "theme.slint";
+import { ConsoleLine, Feed, LineTone, Status, VmStatus, VmView } from "types.slint";
+import { Button, ButtonKind, CopyButton, Icon, IconButton, ScrollThumb } from "widgets.slint";
+
+component ConsoleRow inherits HorizontalLayout {
+    in property <ConsoleLine> line;
+
+    pure function ink(tone: LineTone) -> color {
+        tone == LineTone.dim ? Theme.text-dim.with-alpha(0.85)
+            : tone == LineTone.muted ? Theme.text-muted
+            : tone == LineTone.ok ? Theme.running
+            : tone == LineTone.info ? Theme.guest-blue
+            : tone == LineTone.warning ? Theme.paused
+            : tone == LineTone.error ? Theme.danger
+            : Theme.text
+    }
+
+    // Lets the last part have the rest of the width and wrap under itself.
+    alignment: stretch;
+    Text {
+        width: 76px;
+        text: root.line.time;
+        color: Theme.text-dim.with-alpha(0.7);
+        font-family: Theme.mono-family;
+        font-size: Theme.caption;
+        line-height-factor: 1.25;
+    }
+    if root.line.lead != "": Text {
+        text: root.line.lead;
+        color: root.ink(root.line.lead-tone);
+        font-family: Theme.mono-family;
+        font-size: Theme.caption;
+        line-height-factor: 1.25;
+        horizontal-stretch: 0;
+    }
+    Text {
+        horizontal-stretch: 1;
+        min-width: 0px;
+        text: root.line.text;
+        color: root.ink(root.line.tone);
+        font-family: Theme.mono-family;
+        font-size: Theme.caption;
+        line-height-factor: 1.25;
+        wrap: char-wrap;
+    }
+}
+
+// A button that stays pressed.
+component Toggle inherits Button {
+    in property <bool> on;
+    kind: root.on ? ButtonKind.accent : ButtonKind.tonal;
+    accessible-role: button;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+}
 
 export component Console inherits Rectangle {
     in property <VmView> vm;
+    callback copy-all();
+    callback clear();
 
     private property <bool> has-lines: root.vm.console-lines.length > 0;
     private property <string> message:
         root.vm.console == Feed.unsupported ? "Serial output isn't available yet"
-        : root.vm.status == VmStatus.stopped ? "No serial output"
-        : "Waiting for serial output…";
+        : Status.is-active(root.vm.status) ? "Waiting for serial output…"
+        : "Nothing to show";
     private property <string> hint:
         root.vm.console == Feed.unsupported ? "The backend doesn't provide a serial or system log stream."
-        : root.vm.status == VmStatus.stopped ? "Start the VM to see its boot messages here."
-        : "Nothing has been written to the serial port so far.";
+        : Status.is-active(root.vm.status) ? "Nothing has been written to the serial port so far."
+        : "Start the VM to see its serial output and log messages here.";
 
-    // Stick to the newest line until the user scrolls up.
+    // Stick to the newest line until the user scrolls up or turns it off.
     private property <bool> follow: true;
     private property <int> line-count: root.vm.console-lines.length;
     private property <string> vm-id: root.vm.id;
@@ -38,7 +92,6 @@ export component Console inherits Rectangle {
 
     init => { root.jump-to-end(); }
 
-    min-height: 150px;
     border-radius: Theme.radius-card;
     border-width: 1px;
     border-color: Theme.border-subtle;
@@ -50,34 +103,67 @@ export component Console inherits Rectangle {
             height: 48px;
             background: Theme.surface-elevated;
             HorizontalLayout {
-                padding-left: 18px;
+                padding-left: 16px;
                 padding-right: 8px;
                 spacing: 8px;
                 VerticalLayout {
                     alignment: center;
                     Icon {
-                        size: 18px;
+                        size: 16px;
                         source: @image-url("icons/terminal.svg");
                         colorize: Theme.text-dim;
                     }
                 }
                 Text {
                     text: "Serial console";
-                    color: Theme.text-muted;
-                    font-size: 13px;
-                    font-weight: 500;
+                    color: Theme.text;
+                    font-size: Theme.label;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.line-count == 1 ? "1 line" : root.line-count + " lines";
+                    color: Theme.text-dim;
+                    font-family: Theme.mono-family;
+                    font-size: 11px;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
                 }
-                if root.has-lines && !root.follow: VerticalLayout {
+                VerticalLayout {
                     alignment: center;
-                    Button {
-                        height: 36px;
-                        text: "Jump to latest";
-                        icon: @image-url("icons/down.svg");
-                        icon-size: 16px;
-                        kind: ButtonKind.text;
-                        clicked => { root.jump-to-end(); }
+                    Toggle {
+                        text: "Auto-scroll";
+                        icon: @image-url("icons/follow.svg");
+                        compact: true;
+                        on: root.follow;
+                        clicked => {
+                            if root.follow {
+                                root.follow = false;
+                            } else {
+                                root.jump-to-end();
+                            }
+                        }
+                    }
+                }
+                if root.has-lines: HorizontalLayout {
+                    spacing: 4px;
+                    VerticalLayout {
+                        alignment: center;
+                        CopyButton {
+                            width: 32px;
+                            height: 32px;
+                            label: "Copy all output";
+                            copy => { root.copy-all(); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            icon: @image-url("icons/clear.svg");
+                            label: "Clear the console";
+                            icon-size: 16px;
+                            clicked => { root.clear(); }
+                        }
                     }
                 }
             }
@@ -93,20 +179,13 @@ export component Console inherits Rectangle {
 
             list := ListView {
                 visible: root.has-lines;
-                x: 18px;
+                x: 16px;
                 y: 10px;
-                width: parent.width - 22px;
+                width: parent.width - 20px;
                 height: parent.height - 10px;
                 vertical-scrollbar-policy: ScrollBarPolicy.always-off;
                 scrolled => { root.check-follow(); }
-                for line in root.vm.console-lines: Text {
-                    text: line;
-                    color: Theme.text;
-                    font-family: Theme.mono-family;
-                    font-size: 13px;
-                    line-height-factor: 1.2;
-                    wrap: char-wrap;
-                }
+                for line in root.vm.console-lines: ConsoleRow { line: line; }
             }
 
             ScrollThumb {
@@ -126,6 +205,15 @@ export component Console inherits Rectangle {
                 alignment: center;
                 spacing: 4px;
                 padding: 16px;
+                HorizontalLayout {
+                    alignment: center;
+                    padding-bottom: 8px;
+                    Icon {
+                        size: 32px;
+                        source: @image-url("icons/terminal.svg");
+                        colorize: Theme.border-strong;
+                    }
+                }
                 Text {
                     text: root.message;
                     color: Theme.text-muted;
@@ -136,7 +224,7 @@ export component Console inherits Rectangle {
                 Text {
                     text: root.hint;
                     color: Theme.text-dim;
-                    font-size: 13px;
+                    font-size: Theme.label;
                     horizontal-alignment: center;
                     wrap: word-wrap;
                 }
