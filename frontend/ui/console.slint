@@ -1,0 +1,146 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Feed, VmStatus, VmView } from "types.slint";
+import { Button, ButtonKind, Icon, ScrollThumb } from "widgets.slint";
+
+export component Console inherits Rectangle {
+    in property <VmView> vm;
+
+    private property <bool> has-lines: root.vm.console-lines.length > 0;
+    private property <string> message:
+        root.vm.console == Feed.unsupported ? "Serial output isn't available yet"
+        : root.vm.status == VmStatus.stopped ? "No serial output"
+        : "Waiting for serial output…";
+    private property <string> hint:
+        root.vm.console == Feed.unsupported ? "The backend doesn't provide a serial or system log stream."
+        : root.vm.status == VmStatus.stopped ? "Start the VM to see its boot messages here."
+        : "Nothing has been written to the serial port so far.";
+
+    // Stick to the newest line until the user scrolls up.
+    private property <bool> follow: true;
+    private property <int> line-count: root.vm.console-lines.length;
+    private property <string> vm-id: root.vm.id;
+    changed line-count => { root.keep-up(); }
+    changed vm-id => { root.jump-to-end(); }
+
+    function keep-up() {
+        if root.follow && root.line-count > 0 {
+            list.ensure-row-visible(root.line-count - 1, ScrollBehavior.instant);
+        }
+    }
+    function check-follow() {
+        root.follow = list.content-y <= list.visible-height - list.content-height + 4px;
+    }
+    function jump-to-end() {
+        root.follow = true;
+        root.keep-up();
+    }
+
+    init => { root.jump-to-end(); }
+
+    min-height: 150px;
+    border-radius: Theme.radius-card;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+    background: Theme.surface-console;
+    clip: true;
+
+    VerticalLayout {
+        Rectangle {
+            height: 48px;
+            background: Theme.surface-elevated;
+            HorizontalLayout {
+                padding-left: 18px;
+                padding-right: 8px;
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    Icon {
+                        size: 18px;
+                        source: @image-url("icons/terminal.svg");
+                        colorize: Theme.text-dim;
+                    }
+                }
+                Text {
+                    text: "Serial console";
+                    color: Theme.text-muted;
+                    font-size: 13px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                if root.has-lines && !root.follow: VerticalLayout {
+                    alignment: center;
+                    Button {
+                        height: 36px;
+                        text: "Jump to latest";
+                        icon: @image-url("icons/down.svg");
+                        icon-size: 16px;
+                        kind: ButtonKind.text;
+                        clicked => { root.jump-to-end(); }
+                    }
+                }
+            }
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Theme.border-subtle;
+            }
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+
+            list := ListView {
+                visible: root.has-lines;
+                x: 18px;
+                y: 10px;
+                width: parent.width - 22px;
+                height: parent.height - 10px;
+                vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                scrolled => { root.check-follow(); }
+                for line in root.vm.console-lines: Text {
+                    text: line;
+                    color: Theme.text;
+                    font-family: Theme.mono-family;
+                    font-size: 13px;
+                    line-height-factor: 1.2;
+                    wrap: char-wrap;
+                }
+            }
+
+            ScrollThumb {
+                x: parent.width - self.width - 2px;
+                y: list.y;
+                height: parent.height - 20px;
+                content-height: list.content-height;
+                visible-height: list.visible-height;
+                content-y: list.content-y;
+                scrolled(y) => {
+                    list.content-y = y;
+                    root.check-follow();
+                }
+            }
+
+            if !root.has-lines: VerticalLayout {
+                alignment: center;
+                spacing: 4px;
+                padding: 16px;
+                Text {
+                    text: root.message;
+                    color: Theme.text-muted;
+                    font-size: Theme.body;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: root.hint;
+                    color: Theme.text-dim;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,646 @@
+// Reusable controls. Nothing here knows about virtual machines.
+
+import { Motion, Theme } from "theme.slint";
+
+export global Modal {
+    // While a dialog is open, controls outside it drop out of keyboard navigation.
+    in-out property <bool> open: false;
+}
+
+export component Icon inherits Image {
+    in property <length> size: 20px;
+    width: root.size;
+    height: root.size;
+    accessible-role: none;
+}
+
+// Fills its parent and draws the ring just outside of it.
+component FocusRing inherits Rectangle {
+    in property <bool> shown;
+    in property <length> radius;
+    Rectangle {
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        border-radius: root.radius + 3px;
+        border-width: 2px;
+        border-color: root.shown ? Theme.accent-primary : transparent;
+    }
+}
+
+// Click, hover and keyboard behaviour shared by every button-like control.
+component Pressable {
+    in property <bool> enabled: true;
+    in property <bool> in-dialog: false;
+    in property <bool> tab-stop: true;
+    out property <bool> pressed: touch.pressed || self.key-down;
+    out property <bool> has-hover: touch.has-hover;
+    // Clicking doesn't take focus, so this only shows up for keyboard users.
+    out property <bool> show-focus: scope.has-focus;
+    private property <bool> key-down: false;
+    callback clicked();
+
+    forward-focus: scope;
+
+    scope := FocusScope {
+        enabled: root.enabled && (root.in-dialog || !Modal.open);
+        focus-on-tab-navigation: root.tab-stop;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == " " || event.text == Key.Return {
+                root.key-down = true;
+                return accept;
+            }
+            reject
+        }
+        key-released(event) => {
+            if root.key-down && (event.text == " " || event.text == Key.Return) {
+                root.key-down = false;
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+        changed has-focus => {
+            if !self.has-focus {
+                root.key-down = false;
+            }
+        }
+
+        touch := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+            clicked => {
+                root.clicked();
+            }
+        }
+    }
+}
+
+// `accent` is the softer of the two accent-coloured kinds, for buttons that are always on screen.
+export enum ButtonKind { filled, accent, tonal, text, danger, danger-filled }
+
+export component Button inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <ButtonKind> kind: tonal;
+    in property <bool> enabled <=> press.enabled;
+    in property <bool> in-dialog <=> press.in-dialog;
+    in property <length> icon-size: 20px;
+    callback clicked <=> press.clicked;
+
+    private property <bool> has-icon: root.icon.width > 0;
+    private property <color> content:
+        !root.enabled ? Theme.text-dim.with-alpha(0.65)
+        : root.kind == ButtonKind.filled ? Theme.accent-on-primary
+        : root.kind == ButtonKind.accent ? Theme.accent-on-container
+        : root.kind == ButtonKind.text ? Theme.accent-primary
+        : root.kind == ButtonKind.danger ? Theme.danger
+        : root.kind == ButtonKind.danger-filled ? Theme.on-danger
+        : Theme.text;
+
+    animate content { duration: Motion.standard; easing: Motion.ease; }
+
+    height: 44px;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled {
+            root.clicked();
+        }
+    }
+    forward-focus: press;
+
+    // Everything that's drawn. It gives way under a press, while `press` keeps its size, so that a
+    // click on the very edge still counts.
+    face := Rectangle {
+        border-radius: self.height / 2;
+        border-width: root.kind == ButtonKind.danger ? 1px : 0px;
+        border-color: !root.enabled ? Theme.border-subtle
+            : Theme.danger.with-alpha(press.has-hover || press.pressed ? 0.8 : 0.4);
+        background: root.kind == ButtonKind.text || root.kind == ButtonKind.danger ? transparent
+            : !root.enabled ? Theme.text.with-alpha(0.07)
+            : root.kind == ButtonKind.filled ? Theme.accent-primary
+            : root.kind == ButtonKind.accent ? Theme.accent-container
+            : root.kind == ButtonKind.danger-filled ? Theme.danger
+            : Theme.surface-interactive;
+        transform-scale: root.enabled && press.pressed ? 0.96 : 1;
+        animate background, border-color { duration: Motion.standard; easing: Motion.ease; }
+        animate transform-scale {
+            duration: press.pressed ? Motion.quick : Motion.standard;
+            easing: Motion.ease;
+        }
+
+        // Hover and press tint: raised things are lighter.
+        Rectangle {
+            border-radius: face.border-radius;
+            background: root.content;
+            opacity: !root.enabled ? 0 : press.pressed ? 0.16 : press.has-hover ? 0.1 : 0;
+            animate opacity { duration: Motion.quick; easing: Motion.ease; }
+        }
+
+        HorizontalLayout {
+            padding-left: root.has-icon ? 16px : 22px;
+            padding-right: 22px;
+            spacing: 8px;
+            alignment: center;
+
+            if root.has-icon: VerticalLayout {
+                alignment: center;
+                Icon {
+                    size: root.icon-size;
+                    source: root.icon;
+                    colorize: root.content;
+                }
+            }
+            Text {
+                text: root.text;
+                color: root.content;
+                font-size: Theme.body;
+                font-weight: 600;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+
+        FocusRing {
+            shown: press.show-focus;
+            radius: face.border-radius;
+        }
+    }
+
+    press := Pressable {
+        width: 100%;
+        height: 100%;
+    }
+}
+
+export component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> enabled <=> press.enabled;
+    in property <bool> in-dialog <=> press.in-dialog;
+    in property <bool> tab-stop <=> press.tab-stop;
+    callback clicked <=> press.clicked;
+
+    width: 32px;
+    height: 32px;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled {
+            root.clicked();
+        }
+    }
+
+    // Gives way under a press, like the face of a `Button`.
+    face := Rectangle {
+        border-radius: 10px;
+        background: press.pressed ? Theme.text.with-alpha(0.2)
+            : press.has-hover ? Theme.surface-interactive
+            : transparent;
+        transform-scale: root.enabled && press.pressed ? 0.88 : 1;
+        animate background { duration: Motion.quick; easing: Motion.ease; }
+        animate transform-scale {
+            duration: press.pressed ? Motion.quick : Motion.standard;
+            easing: Motion.ease;
+        }
+
+        Icon {
+            size: 18px;
+            source: root.icon;
+            colorize: !root.enabled ? Theme.border-strong
+                : press.has-hover || press.pressed ? Theme.text
+                : Theme.text-muted;
+            animate colorize { duration: Motion.quick; easing: Motion.ease; }
+        }
+        FocusRing {
+            shown: press.show-focus;
+            radius: face.border-radius;
+        }
+    }
+    press := Pressable {
+        width: 100%;
+        height: 100%;
+    }
+}
+
+// A label, its control, and one line of help or error text. The line is always there, so showing
+// an error doesn't move anything.
+export component Field inherits VerticalLayout {
+    in property <string> label;
+    in property <string> helper;
+    in property <string> error;
+    spacing: 6px;
+
+    Text {
+        text: root.label;
+        color: Theme.text-muted;
+        font-size: 13px;
+        font-weight: 500;
+        accessible-role: none;
+    }
+    @children
+    Text {
+        text: root.error != "" ? root.error : root.helper;
+        color: root.error != "" ? Theme.danger : Theme.text-dim;
+        font-size: Theme.caption;
+        overflow: elide;
+        accessible-role: none;
+    }
+}
+
+export component InputBox inherits Rectangle {
+    // For screen readers; the visible label belongs to the surrounding `Field`.
+    in property <string> label;
+    in property <string> error;
+    in property <string> placeholder;
+    in property <string> suffix;
+    in property <InputType> input-type <=> input.input-type;
+    in-out property <string> text <=> input.text;
+    // Shows − and + buttons, and makes the up and down arrow keys step as well.
+    in property <bool> stepper: false;
+    callback accepted <=> input.accepted;
+    callback stepped(direction: int);
+
+    forward-focus: input;
+    height: 44px;
+    border-radius: Theme.radius-field;
+    background: Theme.surface-base;
+    border-width: input.has-focus || root.error != "" ? 2px : 1px;
+    border-color: root.error != "" ? Theme.danger
+        : input.has-focus ? Theme.accent-primary
+        : Theme.border-strong;
+    animate border-color { duration: Motion.quick; easing: Motion.ease; }
+
+    TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => {
+            input.focus();
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: root.stepper ? 6px : 14px;
+        spacing: 8px;
+
+        Rectangle {
+            horizontal-stretch: 1;
+            min-width: 24px;
+            clip: true;
+
+            if input.text == "" && root.placeholder != "": Text {
+                x: 0;
+                width: 100%;
+                height: 100%;
+                text: root.placeholder;
+                color: Theme.text-dim;
+                font-size: Theme.body;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+            input := TextInput {
+                // Keeps the cursor in view when the text is wider than the box.
+                property <length> scroll: 0px;
+                x: self.scroll;
+                width: max(parent.width - self.scroll, self.preferred-width);
+                height: 100%;
+                color: Theme.text;
+                font-size: Theme.body;
+                vertical-alignment: center;
+                single-line: true;
+                selection-background-color: Theme.accent-container;
+                selection-foreground-color: Theme.accent-on-container;
+                accessible-role: text-input;
+                accessible-label: root.label;
+                accessible-value: self.text;
+                accessible-description: root.error;
+                accessible-placeholder-text: root.placeholder;
+                cursor-position-changed(pos) => {
+                    if pos.x + self.scroll < 0px {
+                        self.scroll = -pos.x;
+                    } else if pos.x + self.scroll > parent.width - 2px {
+                        self.scroll = parent.width - pos.x - 2px;
+                    }
+                }
+                key-pressed(event) => {
+                    if root.stepper && event.text == Key.UpArrow {
+                        root.stepped(1);
+                        return accept;
+                    }
+                    if root.stepper && event.text == Key.DownArrow {
+                        root.stepped(-1);
+                        return accept;
+                    }
+                    reject
+                }
+            }
+        }
+
+        if root.suffix != "": Text {
+            text: root.suffix;
+            color: Theme.text-dim;
+            font-size: Theme.body;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        if root.stepper: HorizontalLayout {
+            spacing: 2px;
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: @image-url("icons/remove.svg");
+                    label: "Decrease " + root.label;
+                    in-dialog: true;
+                    tab-stop: false;
+                    clicked => {
+                        root.stepped(-1);
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: @image-url("icons/add.svg");
+                    label: "Increase " + root.label;
+                    in-dialog: true;
+                    tab-stop: false;
+                    clicked => {
+                        root.stepped(1);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A slider that never changes its own value: it reports where the user moved it, and the owner
+// passes the new value back in.
+export component Slider {
+    in property <string> label;
+    in property <float> value;
+    in property <float> minimum;
+    in property <float> maximum;
+    in property <float> step: 1;
+    callback moved(value: float);
+
+    private property <length> thumb: 20px;
+    private property <float> fraction: root.maximum <= root.minimum ? 0
+        : clamp((root.value - root.minimum) / (root.maximum - root.minimum), 0, 1);
+    // Where the knob is drawn. It glides to a new value, but sticks to the mouse during a drag.
+    private property <float> position: root.fraction;
+    animate position { duration: touch.dragging ? 0ms : Motion.quick; easing: Motion.ease; }
+
+    height: 28px;
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: root.value;
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: root.step;
+    accessible-action-increment => {
+        root.move-to(root.value + root.step);
+    }
+    accessible-action-decrement => {
+        root.move-to(root.value - root.step);
+    }
+
+    function move-to(target: float) {
+        root.moved(clamp(round(target / root.step) * root.step, root.minimum, root.maximum));
+    }
+    function move-to-x(x: length) {
+        root.move-to(root.minimum + (x - root.thumb / 2) / (root.width - root.thumb) * (root.maximum - root.minimum));
+    }
+
+    Rectangle {
+        height: 6px;
+        border-radius: 3px;
+        background: Theme.surface-interactive;
+        Rectangle {
+            x: 0;
+            width: root.thumb / 2 + root.position * (parent.width - root.thumb);
+            border-radius: 3px;
+            background: Theme.accent-primary;
+        }
+    }
+    knob := Rectangle {
+        x: root.position * (parent.width - root.thumb);
+        width: root.thumb;
+        height: root.thumb;
+        border-radius: root.thumb / 2;
+        background: Theme.accent-primary;
+        // A gap in the track around the knob.
+        border-width: 3px;
+        border-color: Theme.surface-overlay;
+        transform-scale: touch.pressed ? 1.25 : touch.has-hover ? 1.12 : 1;
+        animate transform-scale { duration: Motion.quick; easing: Motion.ease; }
+        FocusRing {
+            shown: scope.has-focus;
+            radius: root.thumb / 2;
+        }
+    }
+
+    scope := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.RightArrow || event.text == Key.UpArrow {
+                root.move-to(root.value + root.step);
+                return accept;
+            }
+            if event.text == Key.LeftArrow || event.text == Key.DownArrow {
+                root.move-to(root.value - root.step);
+                return accept;
+            }
+            if event.text == Key.Home {
+                root.move-to(root.minimum);
+                return accept;
+            }
+            if event.text == Key.End {
+                root.move-to(root.maximum);
+                return accept;
+            }
+            reject
+        }
+        touch := TouchArea {
+            property <bool> dragging: false;
+            mouse-cursor: MouseCursor.pointer;
+            changed pressed => {
+                if self.pressed {
+                    root.move-to-x(self.mouse-x);
+                } else {
+                    self.dragging = false;
+                }
+            }
+            moved => {
+                self.dragging = true;
+                root.move-to-x(self.mouse-x);
+            }
+        }
+    }
+}
+
+export component Meter inherits Rectangle {
+    in property <string> label;
+    // 0 to 1.
+    in property <float> value;
+    in property <color> tint: Theme.meter;
+    // Animated instead of the width, so that the fill doesn't lag behind when the window resizes.
+    private property <float> filled: clamp(root.value, 0, 1);
+    animate filled { duration: Motion.slow; easing: Motion.ease; }
+
+    height: 8px;
+    border-radius: 4px;
+    background: Theme.surface-interactive;
+    clip: true;
+    accessible-role: progress-indicator;
+    accessible-label: root.label;
+    accessible-value: round(clamp(root.value, 0, 1) * 100);
+
+    Rectangle {
+        x: 0;
+        width: parent.width * root.filled;
+        border-radius: 4px;
+        background: root.tint;
+        animate background { duration: Motion.slow; easing: Motion.ease; }
+    }
+}
+
+// A slim scrollbar for a list, used with the list's own scrollbar switched off.
+export component ScrollThumb {
+    in property <length> content-height;
+    in property <length> visible-height;
+    // Zero or negative, like `Flickable.content-y`.
+    in property <length> content-y;
+    callback scrolled(content-y: length);
+
+    private property <length> overflow: max(0px, root.content-height - root.visible-height);
+    width: 12px;
+    visible: root.overflow > 0px;
+
+    thumb := Rectangle {
+        width: touch.has-hover || touch.pressed ? 8px : 6px;
+        height: clamp(root.height * (root.visible-height / max(root.content-height, 1px)), 28px, max(28px, root.height));
+        y: root.overflow <= 0px ? 0px : (root.height - self.height) * clamp(-root.content-y / root.overflow, 0, 1);
+        border-radius: self.width / 2;
+        background: touch.has-hover || touch.pressed ? Theme.text-dim : Theme.border-strong;
+        animate width, background { duration: Motion.quick; easing: Motion.ease; }
+    }
+    touch := TouchArea {
+        property <length> grab-y;
+        property <length> grab-content;
+        y: thumb.y;
+        height: thumb.height;
+        changed pressed => {
+            if self.pressed {
+                self.grab-y = self.absolute-position.y + self.mouse-y;
+                self.grab-content = root.content-y;
+            }
+        }
+        moved => {
+            let distance = self.absolute-position.y + self.mouse-y - self.grab-y;
+            let ratio = root.overflow / max(root.height - thumb.height, 1px);
+            root.scrolled(clamp(self.grab-content - distance * ratio, -root.overflow, 0px));
+        }
+    }
+}
+
+// A dialog on a dimmed backdrop. The children are stacked vertically inside the panel.
+//
+// It fades in when it's created. To close it, set `open` to false and wait for `closed`: until then
+// it's still fading out and has to stay.
+export component ModalPanel inherits Rectangle {
+    in property <string> title;
+    in property <length> panel-width: 560px;
+    in property <bool> open: true;
+    // The user wants it closed.
+    callback dismissed();
+    // It's time to focus the first control.
+    callback opened();
+    callback closed();
+
+    // From 0, gone, to 1, all there.
+    private property <float> presence: 0;
+    animate presence {
+        duration: root.open ? Motion.slow : Motion.standard;
+        easing: root.open ? Motion.arrive : Motion.ease;
+    }
+    changed presence => {
+        if !root.open && root.presence == 0 {
+            root.closed();
+        }
+    }
+
+    function follow-open() {
+        root.presence = root.open ? 1 : 0;
+        if root.open {
+            root.opened();
+        } else {
+            // Take the focus from whichever control has it, so that typing doesn't reach it.
+            keys.focus();
+            keys.clear-focus();
+        }
+    }
+    init => { root.follow-open(); }
+    changed open => { root.follow-open(); }
+
+    Rectangle {
+        background: Theme.scrim;
+        opacity: root.presence;
+    }
+
+    // Swallow clicks and scrolling meant for the window behind.
+    TouchArea {
+        scroll-event(event) => { accept }
+    }
+
+    keys := FocusScope {
+        // Only here to catch Escape bubbling up from the dialog's controls.
+        focus-on-tab-navigation: false;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.dismissed();
+                return accept;
+            }
+            reject
+        }
+
+        Rectangle {
+            width: min(root.panel-width, root.width - 48px);
+            height: content.preferred-height;
+            y: (parent.height - self.height) / 2 + (1 - root.presence) * 16px;
+            opacity: root.presence;
+            transform-scale: 1 - (1 - root.presence) * 0.03;
+            border-radius: Theme.radius-dialog;
+            background: Theme.surface-overlay;
+            border-width: 1px;
+            border-color: Theme.border-strong.with-alpha(0.6);
+            drop-shadow-blur: 40px;
+            drop-shadow-offset-y: 12px;
+            drop-shadow-color: Theme.shadow;
+
+            content := VerticalLayout {
+                padding: 24px;
+                spacing: 16px;
+                Text {
+                    text: root.title;
+                    color: Theme.text;
+                    font-size: 22px;
+                    font-weight: 600;
+                }
+                @children
+            }
+        }
+    }
+
+    // While closing, swallow the second half of a double click.
+    TouchArea {
+        enabled: !root.open;
+        scroll-event(event) => { accept }
+    }
+}

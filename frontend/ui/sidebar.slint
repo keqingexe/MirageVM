@@ -1,0 +1,236 @@
+import { ListView } from "std-widgets.slint";
+import { Motion, Theme } from "theme.slint";
+import { Status, VmStatus, VmView } from "types.slint";
+import { Button, ButtonKind, Icon, Modal, ScrollThumb } from "widgets.slint";
+
+export global StatusColor {
+    pure public function tint(status: VmStatus) -> color {
+        status == VmStatus.running ? Theme.running : status == VmStatus.paused ? Theme.paused : Theme.stopped
+    }
+}
+
+export component StatusDot inherits Rectangle {
+    in property <VmStatus> status;
+    private property <color> tint: StatusColor.tint(root.status);
+    width: 8px;
+    height: 8px;
+    border-radius: 4px;
+    // Hollow when stopped, so "off" doesn't rely on colour alone.
+    background: root.status == VmStatus.stopped ? transparent : root.tint;
+    border-width: 1.5px;
+    border-color: root.tint;
+    animate background, border-color { duration: Motion.standard; easing: Motion.ease; }
+}
+
+component VmRow inherits Rectangle {
+    in property <VmView> vm;
+    in property <bool> selected;
+    in property <bool> show-focus;
+    callback clicked <=> touch.clicked;
+
+    height: 64px;
+    accessible-role: list-item;
+    accessible-label: root.vm.name + ", " + Status.label(root.vm.status);
+    accessible-item-selectable: true;
+    accessible-item-selected: root.selected;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    touch := TouchArea { }
+
+    Rectangle {
+        x: 4px;
+        y: 2px;
+        width: parent.width - 8px;
+        height: parent.height - 4px;
+        border-radius: Theme.radius-card;
+        background: root.selected ? Theme.surface-selected
+            : touch.pressed ? Theme.surface-interactive
+            : touch.has-hover ? Theme.surface-overlay
+            : transparent;
+        border-width: root.show-focus ? 2px : 1px;
+        border-color: root.show-focus ? Theme.accent-primary
+            : root.selected ? Theme.border-strong.with-alpha(0.5)
+            : touch.has-hover ? Theme.border-subtle
+            : transparent;
+        transform-scale: touch.pressed ? 0.98 : 1;
+        animate background, border-color {
+            duration: root.selected ? Motion.standard : Motion.quick;
+            easing: Motion.ease;
+        }
+        animate transform-scale {
+            duration: touch.pressed ? Motion.quick : Motion.standard;
+            easing: Motion.ease;
+        }
+
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: 12px;
+
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 36px;
+                    height: 36px;
+                    border-radius: 12px;
+                    background: StatusColor.tint(root.vm.status).with-alpha(0.14);
+                    animate background { duration: Motion.standard; easing: Motion.ease; }
+                    Icon {
+                        source: @image-url("icons/monitor.svg");
+                        colorize: StatusColor.tint(root.vm.status);
+                        animate colorize { duration: Motion.standard; easing: Motion.ease; }
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                horizontal-stretch: 1;
+                Text {
+                    text: root.vm.name;
+                    color: root.selected ? Theme.accent-on-container : Theme.text;
+                    font-size: Theme.body;
+                    font-weight: 600;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    VerticalLayout {
+                        alignment: center;
+                        StatusDot { status: root.vm.status; }
+                    }
+                    Text {
+                        text: Status.label(root.vm.status);
+                        color: StatusColor.tint(root.vm.status);
+                        animate color { duration: Motion.standard; easing: Motion.ease; }
+                        font-size: Theme.caption;
+                        font-weight: 500;
+                        accessible-role: none;
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component Sidebar inherits Rectangle {
+    in property <[VmView]> vms;
+    in-out property <int> selected;
+    callback new-vm();
+
+    width: 280px;
+    background: Theme.surface-sidebar;
+
+    function select(index: int) {
+        if index >= 0 && index < root.vms.length {
+            root.selected = index;
+            list.ensure-row-visible(index, ScrollBehavior.instant);
+        }
+    }
+
+    VerticalLayout {
+        padding-top: 20px;
+        spacing: 20px;
+
+        HorizontalLayout {
+            // The mark is inset in its box; this lines its edge up with the list below.
+            padding-left: 24px;
+            padding-right: 20px;
+            spacing: 10px;
+            alignment: start;
+            VerticalLayout {
+                alignment: center;
+                Icon {
+                    size: 26px;
+                    source: @image-url("icons/mirage.svg");
+                    colorize: Theme.accent-primary;
+                }
+            }
+            Text {
+                text: "MirageVM";
+                color: Theme.text;
+                font-size: 18px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+        }
+
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            Button {
+                text: "New VM";
+                icon: @image-url("icons/add.svg");
+                kind: ButtonKind.accent;
+                height: 48px;
+                clicked => {
+                    root.new-vm();
+                }
+            }
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+
+            if root.vms.length == 0: Text {
+                x: 28px;
+                y: 4px;
+                width: parent.width - 56px;
+                text: "No virtual machines";
+                color: Theme.text-dim;
+                font-size: 13px;
+            }
+
+            scope := FocusScope {
+                enabled: root.vms.length > 0 && !Modal.open;
+                focus-on-click: false;
+                key-pressed(event) => {
+                    if event.text == Key.UpArrow {
+                        root.select(root.selected - 1);
+                        return accept;
+                    }
+                    if event.text == Key.DownArrow {
+                        root.select(root.selected + 1);
+                        return accept;
+                    }
+                    reject
+                }
+
+                list := ListView {
+                    x: 12px;
+                    y: 0;
+                    width: parent.width - 12px;
+                    // The list keeps 12px free for a horizontal scrollbar it never shows.
+                    height: parent.height + 12px;
+                    vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                    for vm[index] in root.vms: VmRow {
+                        vm: vm;
+                        selected: index == root.selected;
+                        show-focus: scope.has-focus && index == root.selected;
+                        clicked => {
+                            root.selected = index;
+                        }
+                    }
+                }
+                ScrollThumb {
+                    x: parent.width - self.width - 1px;
+                    height: 100%;
+                    content-height: list.content-height;
+                    visible-height: list.visible-height;
+                    content-y: list.content-y;
+                    scrolled(y) => { list.content-y = y; }
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        x: parent.width - 1px;
+        width: 1px;
+        background: Theme.border-subtle;
+    }
+}

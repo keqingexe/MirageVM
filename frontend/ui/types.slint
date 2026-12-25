@@ -1,0 +1,70 @@
+// Display types. They describe what is on screen, not what the backend stores: the adapter in
+// `src/backend.rs` is responsible for filling them from `vm-core` types.
+
+export enum VmStatus { stopped, running, paused }
+
+// Whether a live stream (usage or serial output) can be shown for a VM.
+export enum Feed {
+    // The backend has no such stream.
+    unsupported,
+    // The stream exists but hasn't delivered anything yet.
+    waiting,
+    live,
+}
+
+export struct VmView {
+    id: string,
+    name: string,
+    status: VmStatus,
+    cpu-cores: int,
+    memory-mib: int,
+    disk-gib: int,
+    // Empty when no ISO is attached.
+    iso-path: string,
+
+    usage: Feed,
+    // 0 to 100, across all of the VM's cores.
+    cpu-percent: float,
+    memory-used-mib: int,
+
+    console: Feed,
+    console-lines: [string],
+}
+
+// What is typed in the New VM form. Numbers stay text until `src/new_vm.rs` validates them.
+export struct NewVmForm {
+    name: string,
+    cpu-cores: string,
+    memory-mib: string,
+    disk-gib: string,
+    iso-path: string,
+}
+
+// One message per field, empty when the field is fine.
+export struct NewVmErrors {
+    name: string,
+    cpu-cores: string,
+    memory-mib: string,
+    disk-gib: string,
+    iso-path: string,
+}
+
+export enum Dialog { none, new-vm, delete-vm }
+
+export global Status {
+    pure public function label(status: VmStatus) -> string {
+        status == VmStatus.running ? "Running" : status == VmStatus.paused ? "Paused" : "Stopped"
+    }
+
+    // Which actions make sense in which state. "Start" also resumes a paused VM.
+    pure public function can-start(status: VmStatus) -> bool { status != VmStatus.running }
+    pure public function can-pause(status: VmStatus) -> bool { status == VmStatus.running }
+    pure public function can-stop(status: VmStatus) -> bool { status != VmStatus.stopped }
+    pure public function can-delete(status: VmStatus) -> bool { status == VmStatus.stopped }
+}
+
+export global Format {
+    pure public function memory(mib: int) -> string {
+        mib < 1024 ? mib + " MiB" : round(mib / 1024 * 10) / 10 + " GiB"
+    }
+}
