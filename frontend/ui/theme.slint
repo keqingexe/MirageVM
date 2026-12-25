@@ -1,0 +1,54 @@
+// Design tokens. Every colour, radius and size in the UI comes from here.
+
+export global Theme {
+    // Material You colours. The values here are the neutral fallback; at startup `src/theme.rs`
+    // replaces them with the same tones in the desktop's accent colour, if it has one.
+
+    // Surfaces, darkest to lightest: higher ones are lighter instead of casting shadows.
+    in property <color> surface-console: #0e0e0e;
+    in property <color> surface-base: #131313;
+    in property <color> surface-sidebar: #1b1b1b;
+    in property <color> surface-elevated: #1f1f1f;
+    in property <color> surface-overlay: #2a2a2a;
+    in property <color> surface-interactive: #353535;
+    // The selected row in a list. Its text is `accent-on-container`.
+    in property <color> surface-selected: #393939;
+    in property <color> border-subtle: #393939;
+    in property <color> border-strong: #777777;
+
+    // For small areas such as icons, focus rings and a dialog's main button.
+    in property <color> accent-primary: #c6c6c6;
+    in property <color> accent-on-primary: #303030;
+    // For larger areas, which would glow in `accent-primary`.
+    in property <color> accent-container: #474747;
+    in property <color> accent-on-container: #e2e2e2;
+    in property <color> meter: #9e9e9e;
+
+    // The rest means the same on every desktop, so it doesn't follow the accent.
+    out property <color> scrim: #060606c0;
+
+    out property <color> text: #e8e8e8;
+    out property <color> text-muted: #b0b0b0;
+    out property <color> text-dim: #9b9b9b;
+
+    out property <color> running: #7fd99a;
+    out property <color> paused: #f1c066;
+    out property <color> stopped: #b9b9b9;
+    out property <color> danger: #ffb0a6;
+    out property <color> on-danger: #55110c;
+    out property <color> danger-container: #43211f;
+    out property <color> meter-paused: #b89a63;
+    out property <color> meter-critical: #d58c82;
+
+    out property <length> radius-field: 12px;
+    out property <length> radius-card: 16px;
+    out property <length> radius-dialog: 28px;
+
+    out property <length> caption: 12px;
+    out property <length> body: 14px;
+    out property <length> title: 16px;
+    out property <length> headline: 26px;
+
+    // The desktop's monospace font. Set once at startup from Rust.
+    in property <string> mono-family: "DejaVu Sans Mono";
+}

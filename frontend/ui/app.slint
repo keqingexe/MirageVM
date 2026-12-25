@@ -1,0 +1,160 @@
+import { Theme } from "theme.slint";
+import { Dialog, Feed, NewVmErrors, NewVmForm, Status, VmStatus, VmView } from "types.slint";
+import { Button, ButtonKind, Icon, Modal } from "widgets.slint";
+import { Sidebar } from "sidebar.slint";
+import { Toolbar, VmCards, VmHeader } from "details.slint";
+import { Console } from "console.slint";
+import { DeleteDialog, NewVmDialog } from "dialogs.slint";
+
+export { Dialog, Feed, NewVmErrors, NewVmForm, Status, Theme, VmStatus, VmView }
+
+component EmptyState inherits VerticalLayout {
+    in property <string> heading;
+    in property <string> body;
+    alignment: center;
+    spacing: 8px;
+    padding: 32px;
+
+    HorizontalLayout {
+        alignment: center;
+        padding-bottom: 12px;
+        Icon {
+            size: 88px;
+            source: @image-url("icons/mirage.svg");
+            colorize: Theme.accent-primary.with-alpha(0.55);
+        }
+    }
+    Text {
+        text: root.heading;
+        color: Theme.text;
+        font-size: 22px;
+        font-weight: 600;
+        horizontal-alignment: center;
+    }
+    HorizontalLayout {
+        alignment: center;
+        Text {
+            width: 420px;
+            text: root.body;
+            color: Theme.text-muted;
+            font-size: Theme.body;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+    @children
+}
+
+export component AppWindow inherits Window {
+    // False until a backend is attached. See `src/backend.rs`.
+    in property <bool> connected: false;
+    in property <[VmView]> vms;
+    in-out property <int> selected: 0;
+
+    in-out property <Dialog> dialog: Dialog.none;
+    in-out property <NewVmForm> form;
+    in-out property <bool> form-attempted: false;
+    in property <int> host-cores: 1;
+    in property <int> host-memory-mib: 1024;
+
+    callback open-new-vm();
+    callback browse-iso();
+    callback create-vm();
+    pure callback validate-form(form: NewVmForm) -> NewVmErrors;
+
+    callback start-vm(id: string);
+    callback pause-vm(id: string);
+    callback stop-vm(id: string);
+    callback delete-vm(id: string);
+
+    private property <bool> has-vm: root.selected >= 0 && root.selected < root.vms.length;
+    private property <VmView> current: root.vms[root.selected];
+
+    changed dialog => { Modal.open = root.dialog != Dialog.none; }
+
+    title: "MirageVM";
+    icon: @image-url("icons/mirage.svg");
+    background: Theme.surface-base;
+    preferred-width: 1180px;
+    preferred-height: 780px;
+    min-width: 860px;
+    min-height: 640px;
+    default-font-size: Theme.body;
+
+    HorizontalLayout {
+        Sidebar {
+            vms: root.vms;
+            selected <=> root.selected;
+            new-vm => { root.open-new-vm(); }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+
+            Toolbar {
+                has-vm: root.has-vm;
+                status: root.current.status;
+                start => { root.start-vm(root.current.id); }
+                pause => { root.pause-vm(root.current.id); }
+                stop => { root.stop-vm(root.current.id); }
+                delete => { root.dialog = Dialog.delete-vm; }
+            }
+
+            if root.has-vm: VerticalLayout {
+                vertical-stretch: 1;
+                padding: 24px;
+                spacing: 20px;
+                VmHeader { vm: root.current; }
+                VmCards { vm: root.current; }
+                Console {
+                    vertical-stretch: 1;
+                    vm: root.current;
+                }
+            }
+            if !root.has-vm && !root.connected: EmptyState {
+                vertical-stretch: 1;
+                heading: "Backend not connected";
+                body: "This build doesn't include the MirageVM backend, so it can't list or run virtual machines.";
+            }
+            if !root.has-vm && root.connected: EmptyState {
+                vertical-stretch: 1;
+                heading: "Create your first virtual machine";
+                body: "Choose its CPU, memory and disk, and an ISO to install from.";
+                HorizontalLayout {
+                    alignment: center;
+                    padding-top: 16px;
+                    Button {
+                        text: "New VM";
+                        icon: @image-url("icons/add.svg");
+                        kind: ButtonKind.accent;
+                        clicked => { root.open-new-vm(); }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.dialog == Dialog.new-vm: NewVmDialog {
+        width: 100%;
+        height: 100%;
+        connected: root.connected;
+        form <=> root.form;
+        attempted <=> root.form-attempted;
+        host-cores: root.host-cores;
+        host-memory-mib: root.host-memory-mib;
+        validate(form) => { root.validate-form(form) }
+        browse => { root.browse-iso(); }
+        create => { root.create-vm(); }
+        dismissed => { root.dialog = Dialog.none; }
+    }
+    if root.dialog == Dialog.delete-vm: DeleteDialog {
+        width: 100%;
+        height: 100%;
+        vm-name: root.current.name;
+        confirmed => {
+            root.dialog = Dialog.none;
+            root.delete-vm(root.current.id);
+        }
+        dismissed => { root.dialog = Dialog.none; }
+    }
+}

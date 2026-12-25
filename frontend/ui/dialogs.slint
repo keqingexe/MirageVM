@@ -1,0 +1,215 @@
+import { Theme } from "theme.slint";
+import { Format, NewVmErrors, NewVmForm } from "types.slint";
+import { Button, ButtonKind, Field, Icon, InputBox, ModalPanel, Slider } from "widgets.slint";
+
+export component NewVmDialog inherits ModalPanel {
+    in-out property <NewVmForm> form;
+    in property <bool> connected;
+    in property <int> host-cores;
+    in property <int> host-memory-mib;
+    callback browse();
+    callback create();
+    pure callback validate(form: NewVmForm) -> NewVmErrors;
+
+    // Errors stay hidden until the first attempt to create, then follow every edit.
+    in-out property <bool> attempted: false;
+    private property <NewVmErrors> errors: root.attempted ? root.validate(root.form) : { };
+    private property <float> memory: root.form.memory-mib.to-float();
+
+    title: "New virtual machine";
+
+    pure function stepped(text: string, delta: int, maximum: int) -> string {
+        clamp(round(text.to-float()) + delta, 1, maximum)
+    }
+    function submit() {
+        if root.connected {
+            root.attempted = true;
+            root.create();
+        }
+    }
+
+    init => { name.focus(); }
+
+    if !root.connected: Rectangle {
+        border-radius: Theme.radius-field;
+        background: Theme.accent-container.with-alpha(0.55);
+        HorizontalLayout {
+            padding: 12px;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                Icon {
+                    source: @image-url("icons/info.svg");
+                    colorize: Theme.accent-on-container;
+                }
+            }
+            Text {
+                text: "The backend isn't connected, so this VM can't be created yet.";
+                color: Theme.accent-on-container;
+                font-size: 13px;
+                wrap: word-wrap;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+        }
+    }
+
+    Field {
+        label: "Name";
+        error: root.errors.name;
+        name := InputBox {
+            label: "Name";
+            placeholder: "For example, debian-lab";
+            text <=> root.form.name;
+            error: root.errors.name;
+            accepted => { root.submit(); }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 16px;
+        Field {
+            // Zero minimum and preferred widths make the two columns share the row equally.
+            min-width: 0px;
+            preferred-width: 0px;
+            horizontal-stretch: 1;
+            label: "CPU cores";
+            helper: root.host-cores + " available on this computer";
+            error: root.errors.cpu-cores;
+            InputBox {
+                label: "CPU cores";
+                text <=> root.form.cpu-cores;
+                error: root.errors.cpu-cores;
+                input-type: InputType.number;
+                stepper: true;
+                stepped(direction) => {
+                    root.form.cpu-cores = root.stepped(root.form.cpu-cores, direction, root.host-cores);
+                }
+                accepted => { root.submit(); }
+            }
+        }
+        Field {
+            min-width: 0px;
+            preferred-width: 0px;
+            horizontal-stretch: 1;
+            label: "Disk size";
+            helper: "For the new virtual disk";
+            error: root.errors.disk-gib;
+            InputBox {
+                label: "Disk size in GiB";
+                text <=> root.form.disk-gib;
+                error: root.errors.disk-gib;
+                input-type: InputType.number;
+                suffix: "GiB";
+                accepted => { root.submit(); }
+            }
+        }
+    }
+
+    Field {
+        label: "Memory";
+        helper: Format.memory(root.memory) + " of this computer's " + Format.memory(root.host-memory-mib);
+        error: root.errors.memory-mib;
+        HorizontalLayout {
+            spacing: 16px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Slider {
+                    label: "Memory in MiB";
+                    minimum: 512;
+                    maximum: root.host-memory-mib;
+                    step: 512;
+                    value: root.memory;
+                    moved(value) => {
+                        root.form.memory-mib = round(value);
+                    }
+                }
+            }
+            InputBox {
+                width: 136px;
+                label: "Memory in MiB";
+                text <=> root.form.memory-mib;
+                error: root.errors.memory-mib;
+                input-type: InputType.number;
+                suffix: "MiB";
+                accepted => { root.submit(); }
+            }
+        }
+    }
+
+    Field {
+        label: "ISO image";
+        helper: "Optional. The VM boots from it to install a system.";
+        error: root.errors.iso-path;
+        HorizontalLayout {
+            spacing: 12px;
+            InputBox {
+                horizontal-stretch: 1;
+                label: "ISO image";
+                placeholder: "/path/to/installer.iso";
+                text <=> root.form.iso-path;
+                error: root.errors.iso-path;
+                accepted => { root.submit(); }
+            }
+            Button {
+                text: "Browse";
+                icon: @image-url("icons/folder.svg");
+                in-dialog: true;
+                clicked => { root.browse(); }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 12px;
+        alignment: end;
+        Button {
+            text: "Cancel";
+            kind: ButtonKind.text;
+            in-dialog: true;
+            clicked => { root.dismissed(); }
+        }
+        Button {
+            text: "Create VM";
+            kind: ButtonKind.filled;
+            in-dialog: true;
+            enabled: root.connected;
+            clicked => { root.submit(); }
+        }
+    }
+}
+
+export component DeleteDialog inherits ModalPanel {
+    in property <string> vm-name;
+    callback confirmed();
+
+    title: "Delete this virtual machine?";
+    panel-width: 440px;
+
+    init => { cancel.focus(); }
+
+    Text {
+        text: "“" + root.vm-name + "” will be removed from MirageVM. This can't be undone.";
+        color: Theme.text-muted;
+        font-size: Theme.body;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        padding-top: 8px;
+        spacing: 12px;
+        alignment: end;
+        cancel := Button {
+            text: "Cancel";
+            kind: ButtonKind.text;
+            in-dialog: true;
+            clicked => { root.dismissed(); }
+        }
+        Button {
+            text: "Delete VM";
+            kind: ButtonKind.danger-filled;
+            in-dialog: true;
+            clicked => { root.confirmed(); }
+        }
+    }
+}
