@@ -1,0 +1,135 @@
+import { Theme } from "theme.slint";
+import { Notice, Status, VmStatus } from "types.slint";
+import { Button, Icon } from "widgets.slint";
+import { StatusPill } from "status.slint";
+import { Toast } from "toast.slint";
+
+export component VmDisplayWindow inherits Window {
+    in property <string> vm-name;
+    in property <VmStatus> status: VmStatus.running;
+    in property <image> frame;
+    in-out property <Notice> notice;
+    callback toggle-pause();
+    callback stop();
+    callback send-key(string, bool);
+    callback send-pointer(float, float, float, float, int);
+
+    title: root.vm-name + " — MirageVM";
+    icon: @image-url("icons/mirage.svg");
+    preferred-width: 960px;
+    preferred-height: 688px;
+    min-width: 480px;
+    min-height: 320px;
+    background: Theme.surface-base;
+    default-font-size: Theme.body;
+    forward-focus: keyboard;
+
+    VerticalLayout {
+        HorizontalLayout {
+            height: 56px;
+            padding: 12px;
+            padding-left: 16px;
+            spacing: 8px;
+            Text {
+                text: root.vm-name;
+                color: Theme.text;
+                font-size: 16px;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                alignment: start;
+                horizontal-stretch: 1;
+                VerticalLayout {
+                    alignment: center;
+                    StatusPill { status: root.status; }
+                }
+            }
+            Button {
+                width: 92px;
+                compact: true;
+                text: root.status == VmStatus.paused ? "Resume" : "Pause";
+                icon: root.status == VmStatus.paused ? @image-url("icons/play.svg") : @image-url("icons/pause.svg");
+                enabled: Status.is-active(root.status);
+                clicked => { root.toggle-pause(); }
+            }
+            Button {
+                compact: true;
+                text: "Stop";
+                icon: @image-url("icons/stop.svg");
+                enabled: Status.can-stop(root.status);
+                clicked => { root.stop(); }
+            }
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+            background: Theme.surface-console;
+            if root.frame.width > 0: Image {
+                width: 100%;
+                height: 100%;
+                source: root.frame;
+                image-fit: contain;
+            }
+            if root.frame.width == 0: VerticalLayout {
+                alignment: center;
+                spacing: 12px;
+                HorizontalLayout {
+                    alignment: center;
+                    Icon {
+                        source: @image-url("icons/monitor.svg");
+                        size: 40px;
+                        colorize: Theme.text-muted;
+                    }
+                }
+                Text {
+                    text: "Waiting for the first frame…";
+                    horizontal-alignment: center;
+                    color: Theme.text;
+                    font-size: Theme.body;
+                }
+            }
+            keyboard := FocusScope {
+                enabled: Status.is-active(root.status);
+                key-pressed(event) => { root.send-key(event.text, true); accept }
+                key-released(event) => { root.send-key(event.text, false); accept }
+                TouchArea {
+                    enabled: keyboard.enabled && root.frame.width > 0;
+                    private property <bool> left;
+                    private property <bool> right;
+                    private property <bool> middle;
+                    pointer-event(event) => {
+                        if event.kind == PointerEventKind.down { keyboard.focus(); }
+                        if event.kind == PointerEventKind.cancel {
+                            self.left = false;
+                            self.right = false;
+                            self.middle = false;
+                        } else if event.kind != PointerEventKind.move {
+                            if event.button == PointerEventButton.left { self.left = event.kind == PointerEventKind.down; }
+                            if event.button == PointerEventButton.right { self.right = event.kind == PointerEventKind.down; }
+                            if event.button == PointerEventButton.middle { self.middle = event.kind == PointerEventKind.down; }
+                        }
+                        root.send-pointer(self.mouse-x / 1px, self.mouse-y / 1px, self.width / 1px,
+                            self.height / 1px, (self.left ? 1 : 0) + (self.right ? 2 : 0) + (self.middle ? 4 : 0));
+                    }
+                }
+            }
+        }
+        Text {
+            height: 32px;
+            text: "Serial output only. Keyboard and mouse input stays in this display.";
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            font-size: Theme.caption;
+            color: Theme.text-muted;
+        }
+    }
+    Toast {
+        width: 400px;
+        x: root.width - self.width - 16px;
+        y: root.height - self.height - 48px;
+        notice: root.notice;
+        dismissed => { root.notice = {}; }
+    }
+}

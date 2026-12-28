@@ -1,3 +1,4 @@
+import { VmDisplayWindow } from "display.slint";
 import { Motion, Theme } from "theme.slint";
 import {
     AccentSource, ConsoleLine, Dialog, Feed, Guest, HostView, LineTone, NewVmErrors, NewVmForm, Notice, Pending,
@@ -12,6 +13,7 @@ import { Toast } from "toast.slint";
 import { DeleteDialog, NewVmDialog, SettingsDialog } from "dialogs.slint";
 
 export {
+    VmDisplayWindow,
     AccentSource, Chart, ConsoleLine, Dialog, Feed, Guest, HostView, LineTone, NewVmErrors, NewVmForm, Notice,
     Pending, SettingsForm, Status, Swatch, Tab, Theme, VmStatus, VmView
 }
@@ -102,6 +104,8 @@ export component AppWindow inherits Window {
     pure callback preset-of(hex: string) -> int;
     pure callback preset-hex(index: int) -> string;
 
+    callback display-vm(id: string);
+    callback sync-displays();
     callback start-vm(id: string);
     callback pause-vm(id: string);
     callback stop-vm(id: string);
@@ -187,6 +191,7 @@ export component AppWindow inherits Window {
             if root.has-vm: VmHeader {
                 opacity: root.details-opacity;
                 vm: root.current;
+                display-vm => { root.display-vm(root.current.id); }
                 start-vm => { root.start-vm(root.current.id); }
                 pause-vm => { root.pause-vm(root.current.id); }
                 stop-vm => { root.stop-vm(root.current.id); }

@@ -1205,8 +1205,9 @@ fn configured(name: &str, status: VmStatus) -> VmView {
 
 /// Opens the Hardware tab from the keyboard, so that the tabs have focus.
 fn open_hardware(vms: Vec<VmView>) -> App {
+    let display = matches!(vms[0].status, VmStatus::Running | VmStatus::Paused);
     let app = App::with_vms(vms);
-    app.tab(TOOLBAR + 3);
+    app.tab(TOOLBAR + 3 + usize::from(display));
     app.press(Key::RightArrow);
     app.press(Key::RightArrow);
     assert_eq!(app.ui.get_tab(), Tab::Hardware);
@@ -1379,4 +1380,60 @@ fn problems_show_up_until_they_are_dismissed() {
     app.click(1134.0, 702.0);
     assert_eq!(app.ui.get_notice(), Notice::default());
     assert_eq!(corner(app.draw()), without);
+}
+
+#[test]
+fn display_toolbar_targets_the_active_vm() {
+    let app = App::with_vms(vec![vm("a", VmStatus::Running)]);
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let log = opened.clone();
+    app.ui.on_display_vm(move |id| log.borrow_mut().push(id));
+    app.tab(TOOLBAR + 3);
+    app.press(" ");
+    assert_eq!(&*opened.borrow(), &["a"]);
+    assert!(app.take_requests().is_empty());
+}
+
+#[test]
+fn display_forwards_keys_and_combined_mouse_buttons() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless {
+        window: window.clone(),
+        clock: Default::default(),
+        clipboard: Default::default(),
+    }))
+    .unwrap();
+    let display = vm_ui::VmDisplayWindow::new().unwrap();
+    display.set_status(VmStatus::Running);
+    display.set_frame(slint::Image::from_rgba8(slint::SharedPixelBuffer::new(
+        640, 400,
+    )));
+    let keys = Rc::new(RefCell::new(Vec::new()));
+    let log = keys.clone();
+    display.on_send_key(move |text, pressed| log.borrow_mut().push((text, pressed)));
+    let buttons = Rc::new(RefCell::new(Vec::new()));
+    let log = buttons.clone();
+    display.on_send_pointer(move |_, _, _, _, mask| log.borrow_mut().push(mask));
+    display.show().unwrap();
+    window.set_size(PhysicalSize::new(960, 688));
+    window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+    window.dispatch_event(WindowEvent::KeyPressed { text: "a".into() });
+    window.dispatch_event(WindowEvent::KeyReleased { text: "a".into() });
+    assert_eq!(*keys.borrow(), [("a".into(), true), ("a".into(), false)]);
+    let position = LogicalPosition::new(200., 200.);
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    let order = [
+        PointerEventButton::Left,
+        PointerEventButton::Right,
+        PointerEventButton::Middle,
+    ];
+    for button in order {
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    }
+    for button in order {
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    }
+    // Slint can synthesize a move after releasing the pointer grab.
+    buttons.borrow_mut().dedup();
+    assert_eq!(*buttons.borrow(), [0, 1, 3, 7, 6, 4, 0]);
 }

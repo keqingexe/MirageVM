@@ -8,6 +8,7 @@ import { GuestBadge, StatusDot, StatusPill } from "status.slint";
 // Which VM this is, and what can be done with it.
 export component VmHeader inherits Rectangle {
     in property <VmView> vm;
+    callback display-vm();
     callback start-vm();
     callback pause-vm();
     callback stop-vm();
@@ -16,11 +17,13 @@ export component VmHeader inherits Rectangle {
     height: 88px;
 
     HorizontalLayout {
+        x: 0;
+        width: 100%;
         padding-left: 24px;
         padding-right: 20px;
         spacing: 16px;
 
-        VerticalLayout {
+        if root.width >= 760px: VerticalLayout {
             alignment: center;
             GuestBadge {
                 size: 48px;
@@ -95,6 +98,16 @@ export component VmHeader inherits Rectangle {
                     compact: true;
                     enabled: Status.can-stop(root.vm.status);
                     clicked => { root.stop-vm(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Button {
+                    text: "Display";
+                    icon: @image-url("icons/monitor.svg");
+                    compact: true;
+                    enabled: Status.is-active(root.vm.status);
+                    clicked => { root.display-vm(); }
                 }
             }
             VerticalLayout {
