@@ -144,7 +144,7 @@ impl VmManager {
             .values()
             .map(|cfg| self.build_summary(cfg, instances.get(&cfg.id)))
             .collect();
-        list.sort_by(|a, b| a.config.created_at.cmp(&b.config.created_at));
+        list.sort_by_key(|a| a.config.created_at);
         list
     }
 

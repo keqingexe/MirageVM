@@ -39,11 +39,55 @@ pub struct VirtualDisplay {
     inner: Mutex<DisplayState>,
 }
 
+/// Transliterates UTF-8 text (including Turkish and common Latin diacritics) into
+/// safe single-byte ASCII for the 8x8 VGA bitmap font and 16-bit serial console.
+pub fn transliterate_to_ascii(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\r' | '\n' | '\x08' | '\x7f' => out.push(ch),
+            c if c.is_ascii() && (0x20..=0x7e).contains(&(c as u32)) => out.push(c),
+            // Turkish characters
+            'ı' => out.push('i'),
+            'İ' => out.push('I'),
+            'ş' => out.push('s'),
+            'Ş' => out.push('S'),
+            'ğ' => out.push('g'),
+            'Ğ' => out.push('G'),
+            'ü' => out.push('u'),
+            'Ü' => out.push('U'),
+            'ö' => out.push('o'),
+            'Ö' => out.push('O'),
+            'ç' => out.push('c'),
+            'Ç' => out.push('C'),
+            // Common European Latin diacritics
+            'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' => out.push('a'),
+            'Á' | 'À' | 'Â' | 'Ä' | 'Ã' | 'Å' => out.push('A'),
+            'é' | 'è' | 'ê' | 'ë' => out.push('e'),
+            'É' | 'È' | 'Ê' | 'Ë' => out.push('E'),
+            'í' | 'ì' | 'î' | 'ï' => out.push('i'),
+            'Í' | 'Ì' | 'Î' | 'Ï' => out.push('I'),
+            'ó' | 'ò' | 'ô' | 'õ' => out.push('o'),
+            'Ó' | 'Ò' | 'Ô' | 'Õ' => out.push('O'),
+            'ú' | 'ù' | 'û' => out.push('u'),
+            'Ú' | 'Ù' | 'Û' => out.push('U'),
+            'ñ' => out.push('n'),
+            'Ñ' => out.push('N'),
+            'ß' => out.push('s'),
+            // Control characters (other than CR/LF/BS) are ignored; other non-ASCII -> '?'
+            c if c.is_control() => {}
+            _ => out.push('?'),
+        }
+    }
+    out
+}
+
 impl VirtualDisplay {
     pub fn new(vm_id: Uuid, vm_name: &str, vcpu_count: u32, memory_mb: u64) -> Self {
+        let safe_name = transliterate_to_ascii(vm_name);
         let header_line = format!(
             " MirageVM Display | {} | {} vCPU | {} MiB RAM ",
-            vm_name, vcpu_count, memory_mb
+            safe_name, vcpu_count, memory_mb
         );
 
         let mut state = DisplayState {
@@ -67,8 +111,9 @@ impl VirtualDisplay {
 
     /// Appends guest serial / console text onto the virtual display.
     pub fn write_text(&self, text: &str) {
+        let ascii = transliterate_to_ascii(text);
         let mut state = self.inner.lock().expect("VirtualDisplay mutex poisoned");
-        for byte in text.bytes() {
+        for byte in ascii.bytes() {
             match byte {
                 b'\r' => state.cursor_col = 0,
                 b'\n' => {
@@ -143,8 +188,9 @@ impl VirtualDisplay {
 }
 
 fn write_header_row(row: &mut [u8; COLS], text: &str) {
+    let ascii = transliterate_to_ascii(text);
     row.fill(b' ');
-    for (i, b) in text.bytes().take(COLS).enumerate() {
+    for (i, b) in ascii.bytes().take(COLS).enumerate() {
         row[i] = b;
     }
 }
@@ -281,5 +327,29 @@ fn glyph_8x8(ch: u8) -> [u8; 8] {
         b'_' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x7E, 0x00],
         b'|' => [0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x00],
         _ => [0x00, 0x3C, 0x42, 0x42, 0x42, 0x3C, 0x00, 0x00],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transliterates_turkish_and_non_ascii_cleanly() {
+        assert_eq!(transliterate_to_ascii("Wın"), "Win");
+        assert_eq!(transliterate_to_ascii("İıŞşĞğÜüÖöÇç"), "IiSsGgUuOoCc");
+        assert_eq!(transliterate_to_ascii("VM 🚀 test"), "VM ? test");
+    }
+
+    #[test]
+    fn header_and_body_never_corrupt_turkish_vm_name() {
+        let display = VirtualDisplay::new(Uuid::new_v4(), "Wın", 4, 4096);
+        display.write_text("VM: Wın\r\n");
+
+        let state = display.inner.lock().unwrap();
+        let header = std::str::from_utf8(&state.cells[0]).unwrap();
+        let row1 = std::str::from_utf8(&state.cells[1]).unwrap();
+        assert!(header.contains("| Win |"), "header was: {header:?}");
+        assert!(row1.starts_with("VM: Win"), "row1 was: {row1:?}");
     }
 }

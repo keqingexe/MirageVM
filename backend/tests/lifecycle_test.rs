@@ -119,24 +119,25 @@ fn kvm_16bit_serial_boot_and_mpsc_subscription() {
         serial_output.contains("MirageVM Hypervisor"),
         "Expected serial output from 0x3f8, got: {serial_output:?}"
     );
-    assert!(serial_output.contains("Serial COM1 (0x3f8) initialized successfully."));
+    assert!(serial_output.contains("Serial COM1 (0x3f8) TX/RX initialized successfully."));
 
     let metrics = manager.vm_metrics(vm.config.id).unwrap();
     assert_eq!(metrics.state, VmState::Running);
     assert!(metrics.serial_bytes_emitted > 0);
     assert!(metrics.io_exits > 0);
 
-    // Verify virtual display framebuffer & keyboard/pointer input.
+    // Verify virtual display framebuffer & end-to-end KVM COM1 RX keyboard echo.
     let fb1 = manager.vm_framebuffer(vm.config.id).unwrap().unwrap();
     assert_eq!(fb1.width, DISPLAY_WIDTH);
     assert_eq!(fb1.height, DISPLAY_HEIGHT);
     assert_eq!(fb1.rgba.len(), (DISPLAY_WIDTH * DISPLAY_HEIGHT * 4) as usize);
 
+    let exits_before = metrics.io_exits;
     manager
         .send_key_event(
             vm.config.id,
             KeyEvent {
-                text: "A".into(),
+                text: "K".into(),
                 pressed: true,
             },
         )
@@ -151,6 +152,22 @@ fn kvm_16bit_serial_boot_and_mpsc_subscription() {
             },
         )
         .unwrap();
+
+    // Wait briefly for the 16-bit KVM guest to wake from HLT, read 'K' from 0x3f8, and echo it.
+    let mut echoed = false;
+    let key_deadline = std::time::Instant::now() + Duration::from_secs(1);
+    while std::time::Instant::now() < key_deadline {
+        if let Ok(ev) = rx.recv_timeout(Duration::from_millis(50)) {
+            if ev.kind == ConsoleStreamKind::Serial && ev.data.contains('K') {
+                echoed = true;
+                break;
+            }
+        }
+    }
+    assert!(echoed, "Expected 16-bit KVM guest to echo 'K' via COM1 0x3f8");
+
+    let metrics_after = manager.vm_metrics(vm.config.id).unwrap();
+    assert!(metrics_after.io_exits > exits_before);
 
     let fb2 = manager.vm_framebuffer(vm.config.id).unwrap().unwrap();
     assert!(fb2.revision > fb1.revision);

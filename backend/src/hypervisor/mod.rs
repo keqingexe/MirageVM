@@ -1,8 +1,9 @@
+pub mod boot;
 pub mod vcpu;
 pub mod x86_16bit;
 
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
@@ -11,10 +12,16 @@ use chrono::{DateTime, Utc};
 use crate::console::ConsoleChannel;
 use crate::display::VirtualDisplay;
 use crate::error::{Result, VmError};
-use crate::hypervisor::vcpu::{run_kvm_guest, VcpuControl, VmRuntimeStats};
+use crate::hypervisor::vcpu::{run_kvm_guest, GuestInputQueue, VcpuControl, VmRuntimeStats};
 use crate::models::{
     FramebufferSnapshot, KeyEvent, LogLevel, PointerEvent, VmConfig, VmMetrics, VmState,
 };
+
+struct CpuWindow {
+    last_active_ns: u64,
+    last_sample: Instant,
+    last_percent: f32,
+}
 
 /// Live execution handle for a running or paused KVM virtual machine.
 pub struct VmInstance {
@@ -23,6 +30,8 @@ pub struct VmInstance {
     stats: Arc<VmRuntimeStats>,
     console: Arc<ConsoleChannel>,
     display: Arc<VirtualDisplay>,
+    input: Arc<GuestInputQueue>,
+    cpu_window: Mutex<CpuWindow>,
     started_at: DateTime<Utc>,
     started_instant: Instant,
     worker: Option<JoinHandle<()>>,
@@ -39,6 +48,7 @@ impl VmInstance {
             config.vcpu_count,
             config.memory_mb,
         ));
+        let input = Arc::new(GuestInputQueue::default());
         let started_at = Utc::now();
         let started_instant = Instant::now();
 
@@ -47,6 +57,7 @@ impl VmInstance {
         let thread_stats = Arc::clone(&stats);
         let thread_console = Arc::clone(&console);
         let thread_display = Arc::clone(&display);
+        let thread_input = Arc::clone(&input);
 
         let worker = thread::Builder::new()
             .name(format!("mirage-vcpu-{}", config.id))
@@ -57,6 +68,7 @@ impl VmInstance {
                     &thread_stats,
                     &thread_console,
                     &thread_display,
+                    &thread_input,
                 ) {
                     let msg = err.to_string();
                     thread_console.emit_log(LogLevel::Error, format!("Hypervisor error: {msg}"));
@@ -71,6 +83,12 @@ impl VmInstance {
             stats,
             console,
             display,
+            input,
+            cpu_window: Mutex::new(CpuWindow {
+                last_active_ns: 0,
+                last_sample: started_instant,
+                last_percent: 0.0,
+            }),
             started_at,
             started_instant,
             worker: Some(worker),
@@ -138,22 +156,35 @@ impl VmInstance {
         self.display.snapshot()
     }
 
+    /// Delivers keyboard input into the guest's COM1 (`0x3f8`) UART RX FIFO and wakes the vCPU.
     pub fn send_key(&self, event: KeyEvent) {
-        self.display.handle_key(&event);
+        if self.input.push_key(&event) {
+            self.control.condvar.notify_all();
+        }
     }
 
+    /// Updates virtual display pointer coordinates (full PS/2 or VirtIO-input delivery is V2).
     pub fn send_pointer(&self, event: PointerEvent) {
         self.display.handle_pointer(&event);
     }
 
+    /// Returns instantaneous windowed CPU usage and real guest RSS memory usage.
     pub fn metrics(&self) -> VmMetrics {
         let state = self.state();
         let uptime_secs = self.started_instant.elapsed().as_secs();
-        let elapsed_ns = self.started_instant.elapsed().as_nanos().max(1) as f64;
-        let active_ns = self.stats.active_cpu_nanos.load(Ordering::Relaxed) as f64;
         let cpu_pct = if state == VmState::Running {
-            ((active_ns / elapsed_ns) * 100.0).clamp(0.0, 100.0 * self.config.vcpu_count as f64)
-                as f32
+            let now = Instant::now();
+            let active_ns = self.stats.active_cpu_nanos.load(Ordering::Relaxed);
+            let mut win = self.cpu_window.lock().expect("CpuWindow mutex poisoned");
+            let dt_ns = now.duration_since(win.last_sample).as_nanos();
+            if dt_ns >= 100_000_000 {
+                let d_active = active_ns.saturating_sub(win.last_active_ns) as f64;
+                let max_pct = 100.0 * f64::from(self.config.vcpu_count.max(1));
+                win.last_percent = ((d_active / (dt_ns as f64)) * 100.0).clamp(0.0, max_pct) as f32;
+                win.last_active_ns = active_ns;
+                win.last_sample = now;
+            }
+            win.last_percent
         } else {
             0.0
         };
